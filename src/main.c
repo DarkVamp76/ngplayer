@@ -1268,9 +1268,27 @@ static void draw_pattern(float x, float y, float w, float h) {
     }
     /* Kanal-Scrollleiste, wenn nicht alle Kanaele passen */
     if (vis < nch) {
-        float sx = x + 14 + rn_w, sw = w - 28 - rn_w, sy2 = y + h - 7;
-        rrect(sx, sy2, sw, 3, 1.5f, alpha(FAINT, 0.25f));
-        rrect(sx + sw * pat_ch0 / nch, sy2, sw * vis / nch, 3, 1.5f, alpha(VC[0], 0.7f));
+        float sx = x + 14 + rn_w, sw = w - 28 - rn_w, sy2 = y + h - 7, tw = sw * vis / nch;
+        /* the mouse: drag the bar, or click the track (the bar centres on the click); a strip of 14 px around the 3 px line */
+        static int sbd, sb_was; static float sb_off;
+        int over = hit(sx, sy2 - 7, sw, 14), press = mouse_down && !sb_was;      /* press: the button went down in this frame */
+        sb_was = mouse_down;
+        if (mouse_down) {
+            if (!sbd && over && press) {
+                float tx = sx + sw * pat_ch0 / nch;
+                sbd = 1; sb_off = (mx >= tx && mx < tx + tw) ? mx - tx : tw / 2;
+                click = 0;
+            }
+            if (sbd) {
+                int c0 = (int)lroundf((mx - sb_off - sx) / sw * nch);
+                if (c0 > nch - vis) c0 = nch - vis;
+                if (c0 < 0) c0 = 0;
+                pat_ch0 = c0;
+            }
+        } else sbd = 0;
+        float th = (over || sbd) ? 6.0f : 3.0f;
+        rrect(sx, sy2 + 1.5f - th / 2, sw, th, th / 2, alpha(FAINT, over || sbd ? 0.4f : 0.25f));
+        rrect(sx + sw * pat_ch0 / nch, sy2 + 1.5f - th / 2, tw, th, th / 2, alpha(VC[0], sbd ? 1.0f : 0.7f));
     }
 }
 
@@ -5205,6 +5223,7 @@ int main(int argc, char **argv) {
     if (getenv("NGPLAYER_TEST_VOL")) g_vol = (float)atof(getenv("NGPLAYER_TEST_VOL"));        /* test hook: the volume (0 .. 1), for the knobs of the modules */
     if (getenv("NGPLAYER_TEST_ORB")) g_vmode = 1;                  /* test hook: orb view */
     if (getenv("NGPLAYER_TEST_SCOPES")) g_vmode = 3;               /* test hook: scopes view */
+    if (getenv("NGPLAYER_TEST_PATTERN")) g_vmode = 0;              /* test hook: pattern view */
     if (getenv("NGPLAYER_TEST_VOXEL")) g_vmode = 2;               /* test hook: voxel flight view */
     if (getenv("NGPLAYER_TEST_INFO")) g_vmode = 4;        /* test hook: the Info page */
     if (getenv("NGPLAYER_TEST_MIXER")) g_vmode = 5;       /* test hook: the MIDI mixer */
