@@ -69,6 +69,11 @@ static Song *g_song;
 static int g_paused, g_ended;
 static float g_vol = 0.8f;
 static int g_midi_hw;                       /* MIDI files: 1 = the output is real MIDI hardware (key H; Linux), saved in the settings */
+/* ngplayer.conf (next to settings.ini, written by hand, never by the player): midi_output = last | hardware | soundfont, midi_device = a part of the name or client:port */
+static int g_conf_midi;                      /* 0 = as last time (settings.ini), 1 = always the hardware, 2 = always the SoundFont */
+static char g_conf_dev[128];
+static int g_hw_user_off;                    /* the hardware was switched off with H in this session: no new attempt when a MIDI file starts */
+static const char *midi_dev(void) { const char *e = getenv("NGPLAYER_MIDI_OUT"); return e && *e ? e : g_conf_dev[0] ? g_conf_dev : NULL; }
 static int vol_drag;                 /* a finger / the pointer holds the volume slider */
 static volatile unsigned long long g_frames;
 static float g_lag_ms = 46.0f;                 /* A/V sync: how long the picture is held back behind the rendered sound (iOS: the latency of the output route) */
@@ -454,6 +459,7 @@ static void play_index_sub(int idx, int sub) {
     g_hold = 1; g_hold_t = SDL_GetTicks();         /* released again in probe_start, at the latest after 700 ms (media_sync) */
 #endif
     if (g_dev) SDL_LockAudioDevice(g_dev);
+    if (NG_HWMIDI && g_conf_midi == 1 && !g_hw_user_off && song_is_midi(s) && !midi_hardware_on()) g_midi_hw = midi_set_hardware(1, midi_dev());      /* ngplayer.conf: always the hardware; it was not there at the start: try again */
     g_song = s;
     g_rendered = 0; g_lastord = g_lastrow = -1; g_resync = 1;
     if (g_dev) SDL_UnlockAudioDevice(g_dev);
@@ -2184,9 +2190,10 @@ static void midi_toggle_output(void) {
     if (!NG_HWMIDI) { snprintf(toast_txt, sizeof toast_txt, "MIDI hardware output: Linux only"); toast_t = 2.0f; return; }
     int want_on = !midi_hardware_on(), on;
     if (g_dev) SDL_LockAudioDevice(g_dev);
-    on = midi_set_hardware(want_on, getenv("NGPLAYER_MIDI_OUT"));
+    on = midi_set_hardware(want_on, midi_dev());
     if (g_dev) SDL_UnlockAudioDevice(g_dev);
     g_midi_hw = on;
+    g_hw_user_off = !want_on;
     if (want_on && !on) snprintf(toast_txt, sizeof toast_txt, "No MIDI hardware found");
     else snprintf(toast_txt, sizeof toast_txt, "MIDI output: %s", midi_output_name());
     toast_t = 2.5f;
@@ -3750,6 +3757,25 @@ static void settings_load(void) {
         if (!ok) g_win_x = g_win_y = SDL_WINDOWPOS_CENTERED;
     }
 }
+/* ngplayer.conf next to settings.ini: the user's own settings ("key = value", # comments); the player only reads it */
+static void conf_load(void) {
+    char path[1000], line[300]; FILE *f;
+    if (!settings_path(path, sizeof path, 0)) return;
+    char *sl = strrchr(path, '/'); if (!sl) return;
+    snprintf(sl + 1, sizeof path - (size_t)(sl + 1 - path), "ngplayer.conf");
+    if (!(f = fopen(path, "r"))) return;
+    while (fgets(line, sizeof line, f)) {
+        char *k = line; while (*k == ' ' || *k == '\t') k++;
+        if (*k == '#' || *k == ';') continue;
+        char *eq = strchr(k, '='); if (!eq) continue;
+        char *ke = eq; while (ke > k && (ke[-1] == ' ' || ke[-1] == '\t')) ke--; *ke = 0;
+        char *v = eq + 1; while (*v == ' ' || *v == '\t') v++;
+        char *ve = v + strlen(v); while (ve > v && (ve[-1] == '\n' || ve[-1] == '\r' || ve[-1] == ' ' || ve[-1] == '\t')) ve--; *ve = 0;
+        if (!strcasecmp(k, "midi_output")) g_conf_midi = !strcasecmp(v, "hardware") ? 1 : !strcasecmp(v, "soundfont") ? 2 : 0;
+        else if (!strcasecmp(k, "midi_device")) snprintf(g_conf_dev, sizeof g_conf_dev, "%s", v);
+    }
+    fclose(f);
+}
 /* Mod Archive list: one "id<TAB>title" per line in modarchive.list next to settings.ini. Entries are restored from the download cache; ones whose file is gone are dropped. */
 static int ma_list_path(char *out, size_t n, int mk) {
     char p[1000];
@@ -5174,7 +5200,12 @@ int main(int argc, char **argv) {
 #ifndef __EMSCRIPTEN__
     if (!shot) { settings_load(); ma_list_load(); }
     fav_load();
-    if ((g_midi_hw || getenv("NGPLAYER_MIDI_HW")) && !midi_set_hardware(1, getenv("NGPLAYER_MIDI_OUT"))) g_midi_hw = 0;           /* the last session played MIDI files on hardware: connect again (not found: the SoundFont) */
+    if (!shot) conf_load();
+    if (g_conf_midi) g_midi_hw = g_conf_midi == 1;                 /* ngplayer.conf before settings.ini */
+    if ((g_midi_hw || getenv("NGPLAYER_MIDI_HW")) && !midi_set_hardware(1, midi_dev())) {
+        g_midi_hw = 0;
+        if (NG_HWMIDI && g_conf_midi == 1) { snprintf(toast_txt, sizeof toast_txt, "MIDI hardware not found: SoundFont"); toast_t = 3.0f; }
+    }           /* the last session played MIDI files on hardware: connect again (not found: the SoundFont) */
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     g_vol = 1.0f;                                                  /* iOS: no slider, the volume is the device's (the buttons, the control centre) */
 #endif
