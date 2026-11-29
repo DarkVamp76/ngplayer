@@ -288,8 +288,7 @@ static int entry_fmt(entry *e) {
 }
 /* Draws the badge at (x, y = top) and returns the width to advance (the same for every format so the names line up) */
 #define FMT_BADGE_W 36.0f
-static float draw_fmt_badge(float x, float y, entry *e, int isc) {
-    int f = entry_fmt(e);
+static float draw_fmt_badge_f(float x, float y, int f, int isc) {
     if (f > 0 && f < FMT_COUNT) {
         float tw = text_width(FMT_NAME[f], 10.5f);
         rrect(x, y, FMT_BADGE_W, 17, 4, alpha(FMT_COL[f], isc ? 0.32f : 0.20f));
@@ -297,6 +296,7 @@ static float draw_fmt_badge(float x, float y, entry *e, int isc) {
     }
     return FMT_BADGE_W + 7.0f;
 }
+static float draw_fmt_badge(float x, float y, entry *e, int isc) { return draw_fmt_badge_f(x, y, entry_fmt(e), isc); }
 
 static void add_file(const char *path) {
     pl = (entry *)realloc(pl, sizeof(entry) * (size_t)(npl + 1));
@@ -2120,16 +2120,32 @@ static int fav_step(int d) {
     return 1;
 }
 /* the rows of the FAV tab: title, #id and an x that removes the favorite (always on touch, on hover with a pointer); a click / tap plays it. use_tap: the tap flag (touch) instead of clicked() */
+/* the format of a favorite (for the badge): a file by its name, a Mod Archive module by its entry in the list or its cached file; remembered (no file reads per frame) */
+static int fav_fmt(const fav_t *fv) {
+    static struct { int id; char path[512]; int f; } c[2 * FAV_MAX]; static int nc;
+    for (int i = 0; i < nc; i++) if (c[i].id == fv->id && (fv->id > 0 || !strcmp(c[i].path, fv->path))) {
+        if (c[i].f == FMT_NONE && fv->id > 0) for (int j = 0; j < npl; j++) if (pl[j].ma_id == fv->id) { c[i].f = entry_fmt(&pl[j]); break; }      /* downloaded since */
+        return c[i].f;
+    }
+    int f = FMT_NONE;
+    if (fv->id <= 0) { const char *b = strrchr(fv->path, '/'); f = fmt_from_name(b ? b + 1 : fv->path); }
+    else {
+        for (int j = 0; j < npl; j++) if (pl[j].ma_id == fv->id) { f = entry_fmt(&pl[j]); break; }
+        char dir[900], fp[1100];
+        if (f == FMT_NONE && !net_cache_dir(dir, sizeof dir)) { snprintf(fp, sizeof fp, "%s/modarchive/%d.mod", dir, fv->id); f = fmt_sniff(fp); }
+    }
+    if (nc < 2 * FAV_MAX) { c[nc].id = fv->id; snprintf(c[nc].path, sizeof c[nc].path, "%s", fv->id > 0 ? "" : fv->path); c[nc].f = f; nc++; }
+    return f;
+}
 static void fav_rows(float x, float ry, float w, float rh, int first, int vis_rows, float ybot, int use_tap, int tap) {
     if (g_nfav <= 0) { text(x + 18, ry + 6, 13, FAINT, "No favorites yet."); text(x + 18, ry + 26, 12, FAINT, "Right click or hold an entry: Add favorite (key S)"); return; }
     for (int r = 0; r < vis_rows + 1 && first + r < g_nfav; r++) {
         int k = first + r; float yy = ry + r * rh; if (yy + rh > ybot) break;
         int isc = cur >= 0 && cur < npl && fav_find_entry(cur) == k, hv = !g_mobile && hit(x + 8, yy, w - 16, rh);
         if (isc) rrect(x + 8, yy, w - 16, rh - 2, 8, alpha(VC[0], 0.16f)); else if (hv) rrect(x + 8, yy, w - 16, rh - 2, 8, alpha(EDGE, 0.25f));
-        char lab[128]; snprintf(lab, sizeof lab, "%s", g_fav[k].title); marquee_fit(lab, w - 36 - 96, 14, isc ? 0 : 1, 100000 + k, isc || hv);
-        text(x + 20, yy + 5, 14, isc ? TXT : DIM, lab);
-        char idb[16]; if (g_fav[k].id > 0) snprintf(idb, sizeof idb, "#%d", g_fav[k].id); else { int ff = fmt_from_name(g_fav[k].path); snprintf(idb, sizeof idb, "%s", ff > 0 && ff < FMT_COUNT ? FMT_NAME[ff] : "FILE"); }
-        text_right(x + w - 44, yy + 5, 14, VC[1], idb);
+        float tx = x + 18 + draw_fmt_badge_f(x + 18, yy + 6, fav_fmt(&g_fav[k]), isc);      /* the file format in its own colour, as in the other tabs */
+        char lab[128]; snprintf(lab, sizeof lab, "%s", g_fav[k].title); marquee_fit(lab, x + w - 44 - tx, 14, isc ? 0 : 1, 100000 + k, isc || hv);
+        text(tx, yy + 5, 14, isc ? TXT : DIM, lab);
         float xx = x + w - 38; int xhv = hit(xx, yy + 2, 26, rh - 6);
         if (hv || g_mobile) { if (xhv) rrect(xx, yy + 3, 26, rh - 8, 6, alpha(WARN, 0.22f)); text(xx + 7, yy + 5, 15, xhv ? WARN : alpha(WARN, 0.55f), "\xd7"); }
         int onx = use_tap ? (tap && mx >= xx && mx < xx + 26 && my >= yy && my < yy + rh) : clicked(xx, yy, 26, rh);
