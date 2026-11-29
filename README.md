@@ -62,6 +62,17 @@ level of quality on Linux, together with an interface that is a joy to look at.
 
 **MIDI hardware (Linux):** key `H` switches the output of MIDI files from the SoundFont to real MIDI hardware (a Roland MT-32, a Sound Canvas, any synth on a MIDI interface) through the ALSA sequencer, and back. `NGPLAYER_MIDI_OUT=UM-ONE` names the device (a part of its name, or `client:port` as in `aconnect -l`); without it the first hardware port is taken. The choice is remembered. With the hardware the SoundFont is silent; the file is sent as it is: a `.syx` with the same name next to it first (the MT-32 and GS setups), a General MIDI reset before a General MIDI file (not before an MT-32 file), then the notes on the clock of the ALSA queue, so their timing does not depend on the audio buffers. Seeking replays program, controllers and SysEx up to the new position; pause and the end of a song send all-notes-off. The SysEx messages are an INIT: sent once at the start of a song (and not again after a seek). Seeking sends only the last program, controllers and pitch bend of each channel. The SoundFont synth keeps running silently on hardware, so the scopes and the channel list move with the notes (the curves are those of the SoundFont, not of the device).
 
+**Your own settings (`~/.config/ngplayer/ngplayer.conf`):** a file you write yourself; the player only reads it (its own state goes to `settings.ini` in the same folder, `$XDG_CONFIG_HOME/ngplayer` when that is set). Lines `key = value`, `#` starts a comment:
+
+```ini
+# MIDI files: hardware = always the MIDI device, soundfont = always the SoundFont, last = as last time (default)
+midi_output = hardware
+# a part of the device name or client:port (aconnect -l); empty: the first hardware port
+midi_device = UM-ONE
+```
+
+With `midi_output = hardware` the player connects at the start; when the device is not there it says so, plays with the SoundFont and tries again with the next MIDI file. `H` still switches for the running session. `NGPLAYER_MIDI_OUT` wins over `midi_device`.
+
 Looking for DMF files to try? The [Radical Rhythms Archive](https://www.radicalrhythms.org/) collects tracks by a German tracker group from the mid-1990s, including DMF modules.
 
 Planned: 15-sample MOD, WAV/VOC, MP1/MP2/MP3, more FM formats (RAD).
