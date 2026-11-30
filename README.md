@@ -124,6 +124,19 @@ File types: `make install` also installs a file type and an icon for every forma
 
 Build an AppImage yourself: `sh packaging/build-appimage.sh`.
 
+### Windows (cross build on Linux)
+
+Requirements: MinGW-w64 (`sudo pacman -S mingw-w64-gcc`, Debian/Ubuntu: `gcc-mingw-w64-x86-64`) and SDL2 for MinGW:
+unpack `SDL2-devel-<version>-mingw.tar.gz` from the [SDL releases](https://github.com/libsdl-org/SDL/releases) into `build/win-deps/`.
+
+```sh
+make windows        # build/win/ngplayer.exe + SDL2.dll
+make windows-zip    # dist/ngPlayer-<version>-windows-x64.zip (with the SoundFont)
+wine build/win/ngplayer.exe path/to/file.mod
+```
+
+Windows 10 (1903) or newer. Settings go to `%APPDATA%\ngplayer`, Mod Archive downloads and the log to `%LOCALAPPDATA%\ngplayer`, the default music folder is `%USERPROFILE%\Music`. Downloads use WinINet (no curl needed), the single player instance talks over the named pipe `\\.\pipe\ngplayer-<user>`. MIDI plays through the SoundFont next to `ngplayer.exe`; MIDI hardware output is Linux only for now.
+
 ## Keys
 
 | Key | Action |

@@ -34,6 +34,31 @@ build/songrender: tools/songrender.c src/song.c $(CORE)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -o $@ tools/songrender.c src/song.c $(CORE) -lm $(if $(filter Linux,$(shell uname -s)),-lasound)
 
+# Windows (cross build with MinGW-w64): build/win/ngplayer.exe + SDL2.dll. SDL2 for MinGW from github.com/libsdl-org/SDL releases
+# (SDL2-devel-<v>-mingw.tar.gz), unpacked to build/win-deps. Test: wine build/win/ngplayer.exe
+WIN_CC   ?= x86_64-w64-mingw32-gcc
+WIN_SDL  ?= $(firstword $(wildcard build/win-deps/SDL2-*/x86_64-w64-mingw32))
+windows: build/win/ngplayer.exe
+build/win/ngplayer-res.o: packaging/windows/ngplayer.rc packaging/windows/ngplayer.ico packaging/windows/ngplayer.manifest
+	@mkdir -p build/win
+	x86_64-w64-mingw32-windres -I packaging/windows packaging/windows/ngplayer.rc -O coff -o $@
+build/win/ngplayer.exe: $(SRC) src/win.c build/win/ngplayer-res.o build/version.h $(wildcard src/*.h src/*.inc src/core/*.h)
+	@test -n "$(WIN_SDL)" || { echo "SDL2 for MinGW missing: unpack SDL2-devel-<v>-mingw.tar.gz to build/win-deps"; exit 1; }
+	@mkdir -p build/win
+	$(WIN_CC) -O2 -w -Isrc -Isrc/core -Ibuild -I$(WIN_SDL)/include -o $@ $(SRC) src/win.c build/win/ngplayer-res.o -L$(WIN_SDL)/lib -lmingw32 -lSDL2main -lSDL2 -lwininet -lm -mwindows -static-libgcc
+	cp $(WIN_SDL)/bin/SDL2.dll build/win/
+
+# Windows ZIP: ngplayer.exe, SDL2.dll, the SoundFont (found next to the program), licences -> dist/ngPlayer-<version>-windows-x64.zip
+windows-zip: build/win/ngplayer.exe
+	sh tools/fetch-soundfont.sh
+	rm -rf build/win/zip && mkdir -p build/win/zip/ngPlayer dist
+	cp build/win/ngplayer.exe build/win/SDL2.dll assets/soundfont/GeneralUser-GS.sf2 assets/soundfont/LICENSE-GeneralUser-GS.txt build/win/zip/ngPlayer/
+	cp LICENSE build/win/zip/ngPlayer/LICENSE.txt
+	cp $(WIN_SDL)/../LICENSE.txt build/win/zip/ngPlayer/LICENSE-SDL2.txt
+	cd build/win/zip && rm -f ../../../dist/ngPlayer-$(VERSION)-windows-x64.zip && zip -qr9 ../../../dist/ngPlayer-$(VERSION)-windows-x64.zip ngPlayer
+
+.PHONY: windows windows-zip
+
 install: build/ngplayer
 	install -Dm755 build/ngplayer $(DESTDIR)$(PREFIX)/bin/ngplayer
 	install -Dm644 packaging/ngplayer.desktop $(DESTDIR)$(PREFIX)/share/applications/ngplayer.desktop

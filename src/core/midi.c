@@ -8,6 +8,9 @@
 #include <string.h>
 #include <math.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include "win.h"
+#endif
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
@@ -175,6 +178,9 @@ static void exe_dir(char *out, size_t cap) {
 #ifdef __APPLE__
     char b[1024]; uint32_t n = sizeof b;
     if (_NSGetExecutablePath(b, &n) != 0) return;
+#elif defined(_WIN32)
+    char b[1024]; if (win_exe_dir(b, sizeof b - 4)) return;
+    strcat(b, "/x");                                    /* a file name part, cut below like the program name */
 #else
     char b[1024]; ssize_t n = readlink("/proc/self/exe", b, sizeof b - 1);
     if (n <= 0) return; b[n] = 0;
