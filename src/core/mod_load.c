@@ -45,6 +45,10 @@ int xmod_load(XSong *s, const uint8_t *b, size_t len){
     s->amiga = ami;
     if (nch < 1 || nch > 32) return -1;
     s->nch = nch; s->xchn = xchn; s->nsmp = nsm;
+    {   /* libopenmpt mixes MODs quieter the more channels they have (measured with one 4 channel song padded to 2 ... 32 channels): about 4 / n, fixed from 8 on */
+        static const double lvl[9] = { 2.0, 2.0, 2.0, 1.328, 1.0, 0.797, 0.656, 0.562, 0.5 };
+        if (nch != 4) s->mixgain = lvl[nch < 8 ? nch : 8];
+    }
     memcpy(s->title, b, 20); s->title[20] = 0;
     const uint8_t *p = b + 20;
     for (int i = 1; i <= nsm; i++, p += 30) {
