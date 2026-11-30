@@ -66,6 +66,14 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$ver" "/DSrcDir=$PWD\build\win\zip\ngPlayer" "/DOutDir=$PWD\dist" build\win\ngplayer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist/*-setup.exe
+      # Microsoft Store package: unsigned (the Store signs it), uploaded by hand in Partner Center, not attached to the release
+      - name: MSIX bauen
+        shell: pwsh
+        run: pwsh packaging/windows/msix/make-msix.ps1 -Tag "${{ github.ref_name }}" -SrcDir "$PWD\build\win\zip\ngPlayer" -Out "$PWD\dist\ngPlayer-${{ github.ref_name }}-windows-x64.msix"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ngPlayer-Windows-msix
+          path: dist/*.msix
       - name: Installer ans Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
