@@ -137,6 +137,8 @@ wine build/win/ngplayer.exe path/to/file.mod
 
 Windows 10 (1903) or newer. Settings go to `%APPDATA%\ngplayer`, Mod Archive downloads and the log to `%LOCALAPPDATA%\ngplayer`, the default music folder is `%USERPROFILE%\Music`. Downloads use WinINet (no curl needed), the single player instance talks over the named pipe `\\.\pipe\ngplayer-<user>`. MIDI plays through the SoundFont next to `ngplayer.exe`; MIDI hardware output is Linux only for now.
 
+Installer: the release workflow also builds `ngPlayer-v<version>-windows-x64-setup.exe` with [Inno Setup](https://jrsoftware.org/isinfo.php) on a Windows runner (`python3 tools/gen_iss.py` turns `packaging/windows/ngplayer.iss.in` into the script; the file types come from `fmt_from_name()` in `src/main.c`). It installs per user without admin rights (or for all users), adds a Start menu entry, opens all supported file types with ngPlayer (a task the user can untick) and registers `ngplayer://` links for "Open in ngPlayer" on the web player.
+
 ## Keys
 
 | Key | Action |
