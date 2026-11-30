@@ -19,18 +19,28 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y build-essential libsdl2-dev libgl1-mesa-dev libasound2-dev curl
       - name: AppImage bauen
         run: sh packaging/build-appimage.sh "${GITHUB_REF_NAME}"
+      - name: Windows ZIP bauen (MinGW-Cross-Build)
+        run: |
+          sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 zip
+          mkdir -p build/win-deps
+          curl -fsSL -o /tmp/sdl2-mingw.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.tar.gz
+          tar xzf /tmp/sdl2-mingw.tar.gz -C build/win-deps
+          make windows-zip VERSION="${GITHUB_REF_NAME}"
       - name: Pruefsumme
-        run: cd dist && sha256sum *.AppImage > SHA256SUMS
+        run: cd dist && sha256sum *.AppImage *-windows-x64.zip > SHA256SUMS
       - name: Release veroeffentlichen
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/*.AppImage
+            dist/*-windows-x64.zip
             dist/SHA256SUMS
           generate_release_notes: true
       - uses: actions/upload-artifact@v4
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         with:
-          name: ngPlayer-AppImage
-          path: dist/*.AppImage
+          name: ngPlayer-AppImage-and-Windows
+          path: |
+            dist/*.AppImage
+            dist/*-windows-x64.zip
