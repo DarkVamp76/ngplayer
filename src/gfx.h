@@ -27,6 +27,7 @@ void   gfx_drawable_size(SDL_Window *win, int *w, int *h);   /* size of the fram
 
 /* a frame: clear the whole frame buffer (fw x fh) to r,g,b, then draw only in the part vx,vy,vw,vh (pixels, y counted from the BOTTOM like OpenGL) */
 void   gfx_frame_begin(int fw, int fh, int vx, int vy, int vw, int vh, float r, float g, float b);
+void   gfx_set_clip(float x, float y, float w, float h);   /* 2D draws in the window only inside this rectangle (view units, y from the top); w <= 0: no clip. The caller flushes first */
 void   gfx_frame_end(SDL_Window *win);                /* show the frame */
 void   gfx_read_pixels(int w, int h, unsigned char *rgba);   /* the current target (frame buffer or render target) as RGBA, bottom row first (like glReadPixels) */
 

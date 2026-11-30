@@ -2137,10 +2137,35 @@ static int fav_fmt(const fav_t *fv) {
     if (nc < 2 * FAV_MAX) { c[nc].id = fv->id; snprintf(c[nc].path, sizeof c[nc].path, "%s", fv->id > 0 ? "" : fv->path); c[nc].f = f; nc++; }
     return f;
 }
-static void fav_rows(float x, float ry, float w, float rh, int first, int vis_rows, float ybot, int use_tap, int tap) {
+/* ---- touch scrolling of the lists like iOS: the rows follow the finger pixel by pixel, past the ends with a rubber band; after a swipe the list coasts on and
+ * slows down, pulled past an end it springs back. A finger on a coasting list only stops it (no tap). Both lists (sidebar on the iPad, overlay on the phone). */
+static float ls_vel, ls_prev_my;                  /* rows per second; the finger in the last frame */
+static int ls_stopper;                            /* this touch came down on a moving list */
+static float ls_rubber(float d, float dim) { return (1.0f - 1.0f / (d * 0.55f / dim + 1.0f)) * dim; }
+static void ls_press(void) { ls_stopper = fabsf(ls_vel) > 1.5f; ls_vel = 0; ls_prev_my = my; }
+/* every frame: down = a finger is on the list, drag = it moves the list (raw = where the list would be without ends) */
+static void ls_physics(int down, int drag, float raw, float rh, int vis_rows, int maxscroll) {
+    static Uint32 last; static int last_tab = -1;
+    Uint32 nowt = SDL_GetTicks(); float dts = last ? (float)(nowt - last) / 1000.0f : 0.016f; last = nowt;
+    if (dts > 0.1f) dts = 0.1f;
+    if (g_pltab != last_tab) { ls_vel = 0; last_tab = g_pltab; }
+    float dim = vis_rows > 1 ? (float)vis_rows : 1.0f, mx2 = (float)maxscroll;
+    if (drag) {
+        list_scroll = raw < 0 ? -ls_rubber(-raw, dim) : raw > mx2 ? mx2 + ls_rubber(raw - mx2, dim) : raw;
+        if (dts > 0) { float v = (ls_prev_my - my) / rh / dts; ls_vel = ls_vel * 0.6f + v * 0.4f; }
+    } else if (!down) {
+        if (fabsf(ls_vel) > 0.05f) { list_scroll += ls_vel * dts; ls_vel *= expf(-2.2f * dts); } else ls_vel = 0;      /* coasting (iOS: about 0.998 per ms) */
+        if (list_scroll < 0) { ls_vel *= expf(-18.0f * dts); if (fabsf(ls_vel) < 2.0f) { list_scroll += (0 - list_scroll) * fminf(1.0f, dts * 9.0f); if (list_scroll > -0.002f) list_scroll = 0; } }
+        else if (list_scroll > mx2) { ls_vel *= expf(-18.0f * dts); if (fabsf(ls_vel) < 2.0f) { list_scroll += (mx2 - list_scroll) * fminf(1.0f, dts * 9.0f); if (list_scroll < mx2 + 0.002f) list_scroll = mx2; } }
+    } else ls_vel = 0;                                                      /* the finger rests */
+    ls_prev_my = my;
+}
+static void fav_rows(float x, float ry, float w, float rh, float sc, int vis_rows, float ybot, int use_tap, int tap) {
     if (g_nfav <= 0) { text(x + 18, ry + 6, 13, FAINT, "No favorites yet."); text(x + 18, ry + 26, 12, FAINT, "Right click or hold an entry: Add favorite (key S)"); return; }
-    for (int r = 0; r < vis_rows + 1 && first + r < g_nfav; r++) {
-        int k = first + r; float yy = ry + r * rh; if (yy + rh > ybot) break;
+    int first = (int)floorf(sc); float yoff = (sc - (float)first) * rh;
+    flush(); gfx_set_clip(x, ry - 2, w, ybot - (ry - 2));                    /* the rows scroll pixel by pixel and are cut at the edges of the list */
+    for (int r = 0; r < vis_rows + 2 && first + r < g_nfav; r++) {
+        int k = first + r; float yy = ry + r * rh - yoff; if (k < 0) continue; if (yy >= ybot) break;
         int isc = cur >= 0 && cur < npl && fav_find_entry(cur) == k, hv = !g_mobile && hit(x + 8, yy, w - 16, rh);
         if (isc) rrect(x + 8, yy, w - 16, rh - 2, 8, alpha(VC[0], 0.16f)); else if (hv) rrect(x + 8, yy, w - 16, rh - 2, 8, alpha(EDGE, 0.25f));
         float tx = x + 18 + draw_fmt_badge_f(x + 18, yy + 6, fav_fmt(&g_fav[k]), isc);      /* the file format in its own colour, as in the other tabs */
@@ -2157,9 +2182,11 @@ static void fav_rows(float x, float ry, float w, float rh, int first, int vis_ro
             if (ctx_y + 2 * CTX_ROW + 2 > view_h - 4) ctx_y = view_h - 4 - (2 * CTX_ROW + 2);
             break;
         }
+        if (my < ry - 2 || my >= ybot) onx = onrow = 0;                 /* (a row cut at the edge: only its visible part) */
         if (onx) { fav_remove_k(k); if (!use_tap) click = 0; break; }
         if (onrow) { fav_play_k(k); if (!use_tap) click = 0; }
     }
+    flush(); gfx_set_clip(0, 0, 0, 0);
 }
 
 
@@ -3158,12 +3185,13 @@ static void draw_ui(double t) {
         if (g_mobile) {                      /* touch: the same swipe and drag as in the phone list; a tap is the lifted finger */
             static int apd, amoved; static float apy0, als0;
             if (mouse_down && mx >= x && mx < x + w && my >= ry - 4 && my < y + h || apd && mouse_down) {
-                if (!apd) { apd = 1; apy0 = my; sw_px0 = mx; als0 = list_scroll; amoved = 0; sw_axis = 0; }
-                if (sw_axis == 0) { float ddx = mx - sw_px0, ddy = my - apy0; if (fabsf(ddx) > 8 && fabsf(ddx) > fabsf(ddy)) sw_axis = 1; else if (fabsf(ddy) > 8) sw_axis = 2; }
+                if (!apd) { apd = 1; apy0 = my; sw_px0 = mx; als0 = list_scroll; amoved = 0; sw_axis = 0; ls_press(); }
+                if (sw_axis == 0) { float ddx = mx - sw_px0, ddy = my - apy0; if (fabsf(ddx) > 8 && fabsf(ddx) > fabsf(ddy)) sw_axis = 1; else if (fabsf(ddy) > 8) { sw_axis = 2; apy0 = my; als0 = list_scroll; } }      /* (no jump by the slop) */
                 if (sw_axis) amoved = 1;
-                if (sw_axis == 2) { list_scroll = als0 + (apy0 - my) / rh; if (sw_idx >= 0) sw_close(); }
-            } else if (apd) { apd = 0; if (sw_axis == 1) sw_release(); else if (!amoved && !lp_swallow) tapA = 1; lp_swallow = 0; sw_axis = 0; }
+                if (sw_axis == 2 && sw_idx >= 0) sw_close();
+            } else if (apd) { apd = 0; if (sw_axis == 1) sw_release(); else if (!amoved && !ls_stopper && !lp_swallow) tapA = 1; lp_swallow = 0; sw_axis = 0; }
             sw_apy0 = apy0;
+            int vr = (int)(area / rh); ls_physics(apd, apd && sw_axis == 2, als0 + (apy0 - my) / rh, rh, vr, nvis > vr ? nvis - vr : 0);
         }
         int vis_rows = (int)(area / rh), maxscroll = nvis > vis_rows ? nvis - vis_rows : 0;
         if (list_follow && cvis >= 0) {
@@ -3171,15 +3199,21 @@ static void draw_ui(double t) {
             if (cvis >= list_scroll + vis_rows) list_scroll = (float)(cvis - vis_rows + 1);
             list_follow = 0;
         } else if (list_follow) list_follow = 0;
-        if (list_scroll > maxscroll) list_scroll = (float)maxscroll;
-        if (list_scroll < 0) list_scroll = 0;
-        int first = (int)list_scroll;
+        if (!g_mobile || (!mouse_down && ls_vel == 0)) {                    /* (touch: the rubber band lets it past the ends for a moment) */
+            if (list_scroll > maxscroll) list_scroll = (float)maxscroll;
+            if (list_scroll < 0) list_scroll = 0;
+        }
+        int first = (int)floorf(list_scroll);
+        float yoff = (list_scroll - (float)first) * rh, ybot = y + h - 62;
         sw_step();
-        if (g_pltab == 2) fav_rows(x, ry, w, rh, first, vis_rows, y + h - 62, g_mobile, tapA);
-        for (int r = 0; g_pltab != 2 && r < vis_rows + 1 && first + r < nvis; r++) {
+        if (g_pltab == 2) fav_rows(x, ry, w, rh, list_scroll, vis_rows, ybot, g_mobile, tapA);
+        if (g_pltab != 2) { flush(); gfx_set_clip(x, ry - 2, w, ybot - (ry - 2)); }
+        if (my < ry - 2 || my >= ybot) tapA = 0;
+        for (int r = 0; g_pltab != 2 && r < vis_rows + 2 && first + r < nvis; r++) {
+            if (first + r < 0) continue;
             int i = pl_vis[first + r];
-            float yy = ry + r * rh;
-            if (yy + rh > y + h - 62) break;
+            float yy = ry + r * rh - yoff;
+            if (yy >= ybot) break;
             int isc = i == cur, hv = !g_mobile && hit(x + 8, yy, w - 16, rh);
             float ox = 0;
             if (g_mobile) {
@@ -3219,6 +3253,7 @@ static void draw_ui(double t) {
                 if (tapA && mx >= x + 8 && mx < x + w - 8 && my >= yy && my < yy + rh) { if (sw_tap(i, x + 8, w - 16)) tapA = 0; else { play_index(i); tapA = 0; } }
             } else if (clicked(x + 8, yy, w - 16, rh)) { play_index(i); click = 0; }
         }
+        flush(); gfx_set_clip(0, 0, 0, 0);
         draw_rpt_chip(x + 18, y + h - 44, 38);                       /* RPT and RND flush left, the bigger dice on the right */
         draw_rand_chip(x + 18 + 38 + 6, y + h - 44, 38);
         draw_dice(x + w - 50, y + h - 38, 18.0f);
@@ -3421,11 +3456,11 @@ static void draw_playlist_overlay(float x, float y, float w, float h) {
     text(x + 16 + text_width("PLAYLIST", 13) + 12, y + 14, 13, DIM, cnt);
     int tap = 0;
     if (mouse_down) {
-        if (!pd) { pd = 1; py0 = my; sw_px0 = mx; ls0 = list_scroll; moved = 0; sw_axis = 0; }
-        if (sw_axis == 0) { float ddx = mx - sw_px0, ddy = my - py0; if (fabsf(ddx) > 8 && fabsf(ddx) > fabsf(ddy)) sw_axis = 1; else if (fabsf(ddy) > 8) sw_axis = 2; }
+        if (!pd) { pd = 1; py0 = my; sw_px0 = mx; ls0 = list_scroll; moved = 0; sw_axis = 0; ls_press(); }
+        if (sw_axis == 0) { float ddx = mx - sw_px0, ddy = my - py0; if (fabsf(ddx) > 8 && fabsf(ddx) > fabsf(ddy)) sw_axis = 1; else if (fabsf(ddy) > 8) { sw_axis = 2; py0 = my; ls0 = list_scroll; } }      /* (no jump by the slop) */
         if (sw_axis) moved = 1;
-        if (sw_axis == 2) { list_scroll = ls0 + (py0 - my) / rh; if (sw_idx >= 0) sw_close(); }
-    } else if (pd) { pd = 0; if (sw_axis == 1) sw_release(); else if (!moved && !lp_swallow) tap = 1; lp_swallow = 0; sw_axis = 0; }
+        if (sw_axis == 2 && sw_idx >= 0) sw_close();
+    } else if (pd) { pd = 0; if (sw_axis == 1) sw_release(); else if (!moved && !ls_stopper && !lp_swallow) tap = 1; lp_swallow = 0; sw_axis = 0; }
     const float wh = w - g_sa_r;                                  /* the closed Duo: CLOSE and the tabs stay left of the status column (clock, Wi-Fi), the rows below it use the whole width */
     float cbx = x + wh - 92, cby = y + 8;
     int hvc = hit(cbx, cby, 78, 28);
@@ -3436,19 +3471,27 @@ static void draw_playlist_overlay(float x, float y, float w, float h) {
     if (npl || g_nfav) pl_tabs(x, y + 46, wh, 1, tap);
     float ry = y + (npl || g_nfav ? 80 : 48), area = h - (npl || g_nfav ? 80 : 48) - 8;
     int vis_rows = (int)(area / rh), maxscroll = nvis > vis_rows ? nvis - vis_rows : 0;
+    ls_physics(pd, pd && sw_axis == 2, ls0 + (py0 - my) / rh, rh, vis_rows, maxscroll);
     if (list_follow && cvis >= 0) {
         if (cvis < list_scroll) list_scroll = (float)cvis;
         if (cvis >= list_scroll + vis_rows) list_scroll = (float)(cvis - vis_rows + 1);
         list_follow = 0;
     } else if (list_follow) list_follow = 0;
-    if (list_scroll > maxscroll) list_scroll = (float)maxscroll;
-    if (list_scroll < 0) list_scroll = 0;
-    int first = (int)list_scroll;
+    if (!pd && ls_vel == 0) {                                               /* (the rubber band lets it past the ends for a moment) */
+        if (list_scroll > maxscroll) list_scroll = (float)maxscroll;
+        if (list_scroll < 0) list_scroll = 0;
+    }
+    int first = (int)floorf(list_scroll);
+    float yoff = (list_scroll - (float)first) * rh, ybot = y + h - 4;
     sw_step();
-    if (g_pltab == 2) fav_rows(x, ry, w, rh, first, vis_rows, y + h - 4, 1, tap);
-    for (int r = 0; g_pltab != 2 && r < vis_rows && first + r < nvis; r++) {
+    if (g_pltab == 2) fav_rows(x, ry, w, rh, list_scroll, vis_rows, ybot, 1, tap);
+    if (g_pltab != 2) { flush(); gfx_set_clip(x, ry - 2, w, ybot - (ry - 2)); }
+    if (my < ry - 2 || my >= ybot) tap = 0;
+    for (int r = 0; g_pltab != 2 && r < vis_rows + 2 && first + r < nvis; r++) {
+        if (first + r < 0) continue;
         int i = pl_vis[first + r];
-        float yy = ry + r * rh;
+        float yy = ry + r * rh - yoff;
+        if (yy >= ybot) break;
         int isc = i == cur;
         float rx = x + 8, rw = w - 16;
         if (pd && sw_axis == 1 && sw_px0 >= rx && sw_px0 < rx + rw && py0 >= yy && py0 < yy + rh) sw_drag_row(i, rw, pl[i].ma_id ? 2 : 1);
@@ -3473,9 +3516,11 @@ static void draw_playlist_overlay(float x, float y, float w, float h) {
         }
         if (tap && !moved && mx >= rx && mx < rx + rw && my >= yy && my < yy + rh) {
             if (sw_tap(i, rx, rw)) { tap = 0; continue; }
+            flush(); gfx_set_clip(0, 0, 0, 0);
             play_index(i); g_plopen = 0; was_open = 0; return;
         }
     }
+    flush(); gfx_set_clip(0, 0, 0, 0);
     if (!npl && !(g_pltab == 2 && g_nfav > 0)) text(x + 16, y + 64, 14, DIM, "No files.");
     else if (!nvis && g_pltab != 2) text(x + 16, ry + 6, 13, FAINT, g_pltab ? "Nothing loaded from The Mod Archive yet." : "No local files.");
 }
