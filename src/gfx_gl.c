@@ -4,6 +4,7 @@
 #include "gfx.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 
 /* ================================================================== OpenGL loader */
@@ -35,6 +36,7 @@ typedef long GLintptr;
 
 #define GL_COLOR_BUFFER_BIT 0x4000
 #define GL_BLEND 0x0BE2
+#define GL_SCISSOR_TEST 0x0C11
 #define GL_SRC_ALPHA 0x0302
 #define GL_ONE_MINUS_SRC_ALPHA 0x0303
 #define GL_ONE 1
@@ -131,6 +133,7 @@ typedef long GLintptr;
     X(void, glVertexAttribPointer, (GLuint, GLint, GLenum, unsigned char, GLsizei, const void *)) \
     X(void, glGenerateMipmap, (GLenum)) \
     X(void, glDisable, (GLenum)) \
+    X(void, glScissor, (GLint, GLint, GLsizei, GLsizei)) \
     X(void, glTexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
     X(void, glDepthFunc, (GLenum)) \
     X(void, glActiveTexture, (GLenum)) \
@@ -315,6 +318,7 @@ static GLuint prog, vao, vbo;                /* the 2D renderer */
 static GLint u_res, u_pxs, u_tex, u_rip, u_rt;
 static int add_blend, vsync_ok;
 static float res_w = 1, res_h = 1;
+static float clip_pxs = 1;                    /* pixels per view unit (gfx_set_clip) */
 static int vp[4];                            /* viewport of the 2D pass in the window */
 static gfx_tex *cur2d;                       /* the texture of the 2D draws */
 
@@ -414,9 +418,17 @@ void gfx_set_params(float w, float h, float pxs) {
     glUseProgram(prog);
     glUniform2f(u_res, w, h);
     glUniform1f(u_pxs, pxs);
+    clip_pxs = pxs;
     glUniform1i(u_tex, 0);
     glBindVertexArray(vao);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
+}
+void gfx_set_clip(float x, float y, float w, float h) {
+    if (w <= 0 || h <= 0) { glDisable(GL_SCISSOR_TEST); return; }
+    int px = vp[0] + (int)floorf(x * clip_pxs), pw = (int)ceilf(w * clip_pxs), ph = (int)ceilf(h * clip_pxs);
+    int py = vp[1] + vp[3] - (int)floorf(y * clip_pxs) - ph;                     /* GL counts y from the bottom */
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(px, py, pw > 0 ? pw : 0, ph > 0 ? ph : 0);
 }
 void gfx_set_texture(gfx_tex *t) {
     cur2d = t;
