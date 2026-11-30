@@ -681,13 +681,13 @@ static void fav_toggle_entry(int idx) {          /* a list entry: favorite on / 
 }
 #define CTX_W 150.0f
 #define CTX_ROW 30.0f
-/* The list menu: Share for Mod Archive entries, Remove for all. Items are numbered 0 Share, 3 Remove (the Mod Archive page is a link on the Info page). */
+/* The list menu: Share for Mod Archive entries, Remove for all. Items are numbered 0 Share, 3 Remove (the Mod Archive page is the #id link in the Info view). */
 static int ctx_acts(int idx, int *act) {
     int n = 0, ma = idx >= 0 && idx < npl && pl[idx].ma_id;
 #ifdef __EMSCRIPTEN__
     if (ma) {
 #endif
-    act[n++] = 0;                                             /* Share (a Mod Archive module: the link, a file: its path); the Mod Archive page is a link in the Info window now */
+    act[n++] = 0;                                             /* Share (a Mod Archive module: the link, a file: its path); the Mod Archive page is the #id link in the Info view */
     act[n++] = 4;                                             /* add / remove favorite (also files, not in the browser) */
 #ifdef __EMSCRIPTEN__
     }
@@ -4554,15 +4554,6 @@ static void draw_info_tv(float x, float y, float w, float h) {
     for (int i = 0; i < isi.nextra && ty < y + h - 22 * k; i++) {
         char v[96]; snprintf(v, sizeof v, "%s", isi.extra[i]); fit_text(v, rw, 15 * k);
         text(rx, ty, 15 * k, i == 0 ? VC[0] : DIM, v); ty += 25 * k;
-    }
-    if (!NG_TV && cur >= 0 && cur < npl && pl[cur].ma_id) {                       /* a Mod Archive entry: the link to its page there (the Apple TV has no pointer) */
-        /* top left, where the other views have their label (the bottom right belongs to the RPT / RND buttons); under the label line when the tabs leave no room */
-        float lw = text_width("Mod Archive page", 12), lx = x + 18, ly = y + 12;
-        float tabs_left = g_portrait ? x + w - 14 - nview() * 62.0f + 4 : x + w / 2 - nview() * 31.0f;
-        if (lx + lw + 12 > tabs_left) ly = y + 38;
-        int lh = hit(lx - 6, ly - 4, lw + 12, 22);
-        text(lx, ly, 12, lh ? TXT : VC[0], "Mod Archive page");
-        if (clicked(lx - 6, ly - 4, lw + 12, 22)) { info_open(cur); click = 0; }
     }
 }
 
