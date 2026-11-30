@@ -27,12 +27,15 @@
 #include <strings.h>
 #include <unistd.h>
 #include <sys/stat.h>
-#ifndef __EMSCRIPTEN__
+#if !defined(__EMSCRIPTEN__) && !defined(_WIN32)
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <poll.h>
-#include <limits.h>
 #include <fcntl.h>
+#endif
+#include <limits.h>
+#ifdef _WIN32
+#include "win.h"
 #endif
 
 #ifndef M_PI
@@ -298,7 +301,14 @@ static float draw_fmt_badge_f(float x, float y, int f, int isc) {
 }
 static float draw_fmt_badge(float x, float y, entry *e, int isc) { return draw_fmt_badge_f(x, y, entry_fmt(e), isc); }
 
+#ifdef _WIN32
+/* Windows: paths from the command line, drag & drop and the file dialog come with '\\'; the player works with '/' (Windows takes both) */
+#define WIN_SLASH(path) char path##_w[PATH_MAX * 2]; snprintf(path##_w, sizeof path##_w, "%s", path); for (char *q_ = path##_w; *q_; q_++) if (*q_ == '\\') *q_ = '/'; path = path##_w
+#else
+#define WIN_SLASH(path) (void)0
+#endif
 static void add_file(const char *path) {
+    WIN_SLASH(path);
     pl = (entry *)realloc(pl, sizeof(entry) * (size_t)(npl + 1));
     pl[npl].path = strdup(path);
     pl[npl].ma_id = 0;                           /* >0: stammt vom The Mod Archive (Modul-ID) */
@@ -331,6 +341,7 @@ static int cmp_entry(const void *a, const void *b) {
 }
 
 static void add_path(const char *path, int depth) {
+    WIN_SLASH(path);
     struct stat st;
     if (stat(path, &st)) return;
     if (S_ISDIR(st.st_mode)) {
@@ -4592,11 +4603,14 @@ static void draw_ctx_menu(void) {
 #ifndef __EMSCRIPTEN__
 /* ---- One player instance: a second start (a double click in the file manager, "open with") hands its files to the running player and exits.
  * The two talk over a Unix socket in the user's runtime directory: lines "OPEN <absolute path>" (add and play) and "RAISE" (bring the window forward). ---- */
+#ifndef _WIN32
 static int ipc_fd = -1; static char ipc_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+#endif
 static void ipc_log(const char *what, const char *arg) {
     const char *lp = getenv("NGPLAYER_IPC_LOG"); if (!lp) return;           /* test hook: a log of what the socket received */
     FILE *f = fopen(lp, "a"); if (f) { fprintf(f, "%s %s\n", what, arg ? arg : ""); fclose(f); }
 }
+#ifndef _WIN32
 static void ipc_sockpath(void) {
     const char *r = getenv("XDG_RUNTIME_DIR"), *o = getenv("NGPLAYER_SOCKET");     /* NGPLAYER_SOCKET: another socket path (tests, several players) */
     if (o && *o) snprintf(ipc_path, sizeof ipc_path, "%s", o);
@@ -4609,11 +4623,14 @@ static int ipc_connect(void) {
     if (connect(fd, (struct sockaddr *)&a, sizeof a)) { close(fd); return -1; }
     return fd;
 }
+#endif
 /* hand over: every argument that is a path (made absolute), or just RAISE; returns 1 when a running player took it */
 static int url_ma_id(const char *u);
 static int g_link_id;                                  /* a Mod Archive ID from a link (ngplayer://192184, https://ngplayer.org/player/#192184) that waits for the main loop */
 static int ipc_forward(int npaths, char **paths) {
+#ifndef _WIN32
     int fd = ipc_connect(); if (fd < 0) return 0;
+#endif
     char msg[8192]; size_t n = 0;
     for (int i = 0; i < npaths && n + PATH_MAX + 8 < sizeof msg; i++) {
         { int lid = url_ma_id(paths[i]); if (lid > 0) { n += (size_t)snprintf(msg + n, sizeof msg - n, "MA %d\n", lid); continue; } }      /* a link: the running player loads that module */
@@ -4621,9 +4638,17 @@ static int ipc_forward(int npaths, char **paths) {
         n += (size_t)snprintf(msg + n, sizeof msg - n, "OPEN %s\n", rp);
     }
     if (!n) n = (size_t)snprintf(msg, sizeof msg, "RAISE\n");
+#ifdef _WIN32
+    return win_ipc_send(msg, n);                                          /* Windows: a named pipe instead of the Unix socket */
+#else
     int ok = write(fd, msg, n) == (ssize_t)n; close(fd);
     return ok;
+#endif
 }
+#ifdef _WIN32
+static void ipc_listen(void) { win_ipc_listen(); }
+static void ipc_close(void) { win_ipc_close(); }
+#else
 static void ipc_listen(void) {
     ipc_sockpath();
     unlink(ipc_path);                                                       /* a stale socket of a player that did not exit cleanly */
@@ -4635,6 +4660,7 @@ static void ipc_listen(void) {
     ipc_fd = fd;
 }
 static void ipc_close(void) { if (ipc_fd >= 0) { close(ipc_fd); ipc_fd = -1; unlink(ipc_path); } }
+#endif
 /* a file or folder from outside: play it (an entry that is in the list already is just played) */
 static void open_external(const char *path, int play) {       /* play = 0: only add it to the list (the 2nd, 3rd ... file of one hand-over) */
     char rp[PATH_MAX]; if (!realpath(path, rp)) return;
@@ -4650,15 +4676,21 @@ static void open_external(const char *path, int play) {       /* play = 0: only 
     if (play && npl > was) play_index(was);
 }
 static void ipc_poll(void) {
+#ifndef _WIN32
     if (ipc_fd < 0) return;
+#endif
     for (int k = 0; k < 4; k++) {
+#ifdef _WIN32
+        char buf[8192]; if (win_ipc_read(buf, sizeof buf) <= 0) return;
+#else
         int c = accept(ipc_fd, NULL, NULL); if (c < 0) return;
         char buf[8192]; size_t n = 0; struct pollfd p = { c, POLLIN, 0 };
         while (n < sizeof buf - 1 && poll(&p, 1, 100) > 0) { ssize_t r = read(c, buf + n, sizeof buf - 1 - n); if (r <= 0) break; n += (size_t)r; }
         close(c); buf[n] = 0;
+#endif
         int first = 1;
         for (char *line = strtok(buf, "\n"); line; line = strtok(NULL, "\n")) {
-            if (!strncmp(line, "OPEN /", 6)) { ipc_log("OPEN", line + 5); open_external(line + 5, first); first = 0; if (cur >= 0 && cur < npl) ipc_log("PLAYING", pl[cur].label); }
+            if (!strncmp(line, "OPEN ", 5) && line[5]) { ipc_log("OPEN", line + 5); open_external(line + 5, first); first = 0; if (cur >= 0 && cur < npl) ipc_log("PLAYING", pl[cur].label); }
             else if (!strncmp(line, "MA ", 3)) { int id = atoi(line + 3); ipc_log("MA", line + 3); if (id > 0) g_link_id = id; }
             else if (!strcmp(line, "RAISE")) ipc_log("RAISE", NULL);
         }
@@ -5178,6 +5210,9 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--version")) { printf("ngPlayer %s\n", NGPLAYER_VERSION); return 0; }
     shot = NULL;
     shot_frames = 90;
+#ifdef _WIN32
+    win_env_init();                                   /* HOME, XDG_CONFIG_HOME, XDG_CACHE_HOME from the Windows user folders */
+#endif
 #ifndef __EMSCRIPTEN__
     {   /* a running player takes the files and this start ends here (not with --screenshot / --new-instance) */
         int newinst = 0, np = 0; char *paths[256];

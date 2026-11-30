@@ -11,8 +11,12 @@
 #include <signal.h>
 #include <stdarg.h>
 #include <time.h>
+#ifdef _WIN32
+#include "win.h"
+#else
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 static int mkdir_p(const char *path) {
     char tmp[1024]; snprintf(tmp, sizeof tmp, "%s", path);
@@ -54,6 +58,21 @@ int net_get(const char *url, const char *dest, int timeout_s) { (void)url; (void
 #elif (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(NG_NET_NATIVE)
 /* iOS and the sandboxed macOS app (-DNG_NET_NATIVE): there is no fork/exec of curl. net_have_curl() and net_get() are provided by the app (NSURLSession, same contract as below). */
 #else
+#ifdef _WIN32
+/* Windows: WinINet instead of the curl program (works without curl.exe, also under Wine) */
+int net_have_curl(void) { return 1; }
+static int run_curl(char *const argv[]) {                 /* the curl call of net_get: url = the last argument, file = after -o, timeout = after --max-time */
+    const char *url = NULL, *out = NULL; int tmo = 30;
+    for (int i = 0; argv[i]; i++) {
+        if (!strcmp(argv[i], "-o") && argv[i + 1]) out = argv[++i];
+        else if (!strcmp(argv[i], "--max-time") && argv[i + 1]) tmo = atoi(argv[++i]);
+        else url = argv[i];
+    }
+    if (!url || !out) return -1;
+    return win_http_get(url, out, tmo, "ngPlayer/0.1", &net_cancel);
+}
+#define rename(a, b) win_rename(a, b)
+#else
 static int run_curl(char *const argv[]) {
     pid_t pid = fork();
     if (pid < 0) return -1;
@@ -78,6 +97,7 @@ int net_have_curl(void) {
     return WIFEXITED(st) && WEXITSTATUS(st) == 0;
 }
 
+#endif
 int net_get(const char *url, const char *dest, int timeout_s) {
     char part[1100], tmo[16];
     snprintf(part, sizeof part, "%s.part", dest);
