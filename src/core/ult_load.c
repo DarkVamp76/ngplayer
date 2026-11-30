@@ -120,7 +120,7 @@ int xult_load(XSong *s, const uint8_t *b, size_t n){
                 }
             }
         }
-patterns_done:
+patterns_done: ;                                       /* (older compilers: a label needs a statement) */
 
     /* samples (signed, 8 or 16 bit); data follows the patterns at the end of the file */
     unsigned lim = nos > 99 ? 99 : nos;
