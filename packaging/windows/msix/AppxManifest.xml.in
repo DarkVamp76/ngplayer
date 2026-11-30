@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- ngPlayer for the Microsoft Store (MSIX). The Store signs the package; Identity and Publisher come from Partner Center
-     (product identity of "ngPlayer"). tools/gen_appx.py fills @FILETYPES@ from fmt_from_name() in src/main.c and @VERSION@
-     (x.y.z.0, the Store wants .0); packaging/windows/msix/make-msix.ps1 packs it. -->
+     (product identity of "ngPlayer"). tools/gen_appx.py fills in the file types from fmt_from_name() in src/main.c and the
+     version (x.y.z.0, the Store wants .0); packaging/windows/msix/make-msix.ps1 packs it. -->
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
