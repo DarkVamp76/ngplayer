@@ -36,7 +36,7 @@ static const C3Model C3M[C3_N] = {
 static float c3_box_aspect(int mi) { return C3M[mi].aspect * C3_BOX; }
 
 typedef struct { float x, y, z, u, v; unsigned char r, g, b, a; } C3V;
-typedef struct { gfx_mesh *mesh[3]; gfx_tex *tex, *btex, *color, *color2, *lcd; int ready, w, h; C3V *kv; int nkv, nmark, mark[8]; float kcx, kcy, korig[8][2], kbase, kang; } C3Gl;   /* the second target (…2) is the picture of the Specs window: the card swings there instead of turning */
+typedef struct { gfx_mesh *mesh[3]; gfx_tex *tex, *btex, *color, *color2, *lcd; int ready, w, h, w2, h2; C3V *kv; int nkv, nmark, mark[8]; float kcx, kcy, korig[8][2], kbase, kang; } C3Gl;   /* the second target (…2) is the picture of the Specs window: the card swings there instead of turning */
 static C3Gl c3gl[C3_N];
 static float c3_ang;
 static int c3_first = 1;
@@ -98,22 +98,29 @@ static void c3_setup(int mi) {
     }
     g->w = getenv("NGPLAYER_CARD_W") ? atoi(getenv("NGPLAYER_CARD_W")) : (g_mobile && !NG_TV ? 512 : 1024);        /* the start size; c3_fit() makes it larger when the card is shown large */ g->h = (int)(g->w / c3_box_aspect(mi) + 0.5f);       /* off-screen target: the thin ridges of the cases (vents, floppy slot) only look calm when the picture is made large and shrunk through the mip maps (512 / 320 flickered when turning on a big screen or in the Specs window) */
     g->color = gfx_tex_create(g->w, g->h, GFX_RGBA8, NULL, GFX_MIPS | GFX_TARGET | GFX_DEPTH | GFX_MSAA);     /* target 0: the turning card of the header */
-    g->color2 = gfx_tex_create(g->w, g->h, GFX_RGBA8, NULL, GFX_MIPS | GFX_TARGET | GFX_DEPTH | GFX_MSAA);    /* target 1: the swinging card of the Specs window */
+    g->w2 = g->w; g->h2 = g->h;                                                       /* the swinging card has its own size: it grows alone, the header card is never touched */
+    g->color2 = gfx_tex_create(g->w2, g->h2, GFX_RGBA8, NULL, GFX_MIPS | GFX_TARGET | GFX_DEPTH | GFX_MSAA);    /* target 1: the swinging card of the Specs window */
     g->ready = 1;
 }
 /* The off-screen picture has to be larger than the card looks on the screen (it is shrunk through the mip maps, which is the anti-aliasing): about twice the size it is shown at, between 1024 and 2048
  * (phones 512 .. 1024). It only grows. c3_px[0] / [1]: the width in pixels the turning / the swinging card was last drawn at (set by draw_chip_k). */
 static float c3_px[2];
-static void c3_fit(int mi, float px) {
+static void c3_fit(int mi, float px, int swing) {
     C3Gl *g = &c3gl[mi];
     int lo = (g_mobile && !NG_TV) ? 512 : 1024, hi = (g_mobile && !NG_TV) ? 1024 : 2048, want = lo;
     while (want < hi && (float)want < px * 2.0f) want *= 2;
     if (getenv("NGPLAYER_CARD_W")) return;                                  /* test hook: a fixed size */
-    if (want <= g->w) return;
-    gfx_tex_free(g->color); gfx_tex_free(g->color2);
-    g->w = want; g->h = (int)(g->w / c3_box_aspect(mi) + 0.5f);
-    g->color = gfx_tex_create(g->w, g->h, GFX_RGBA8, NULL, GFX_MIPS | GFX_TARGET | GFX_DEPTH | GFX_MSAA);
-    g->color2 = gfx_tex_create(g->w, g->h, GFX_RGBA8, NULL, GFX_MIPS | GFX_TARGET | GFX_DEPTH | GFX_MSAA);
+    if (swing) {                                                            /* only the swinging card is made again; it is drawn at once (card3d_frame_swing), so no empty picture is ever shown */
+        if (want <= g->w2) return;
+        gfx_tex_free(g->color2);
+        g->w2 = want; g->h2 = (int)(g->w2 / c3_box_aspect(mi) + 0.5f);
+        g->color2 = gfx_tex_create(g->w2, g->h2, GFX_RGBA8, NULL, GFX_MIPS | GFX_TARGET | GFX_DEPTH | GFX_MSAA);
+    } else {
+        if (want <= g->w) return;
+        gfx_tex_free(g->color);
+        g->w = want; g->h = (int)(g->w / c3_box_aspect(mi) + 0.5f);
+        g->color = gfx_tex_create(g->w, g->h, GFX_RGBA8, NULL, GFX_MIPS | GFX_TARGET | GFX_DEPTH | GFX_MSAA);
+    }
 }
 /* the volume knob of the two modules: the pointer turns with the volume slider from 7:30 (silent) to 4:30 o'clock (full) */
 static float c3_knob_want(void) { return (-135.0f + 270.0f * (g_vol < 0 ? 0 : g_vol > 1 ? 1 : g_vol)) * 0.017453293f; }
@@ -137,7 +144,7 @@ static void c3_render(int mi, float ang, gfx_tex *target, int fw, int fh) {
 }
 /* once per frame, before the 2D pass: advance the turn and draw the card into its texture (only while a card is shown) */
 static void card3d_frame(int mi, int fw, int fh) {
-    c3_setup(mi); c3_fit(mi, c3_px[0]);
+    c3_setup(mi); c3_fit(mi, c3_px[0], 0);
     static int last_mi = -1;
     const char *fix = getenv("NGPLAYER_TEST_CARDANG");
     if (fix) c3_ang = (float)atof(fix) * 0.017453293f;
@@ -150,7 +157,7 @@ static void card3d_frame(int mi, int fw, int fh) {
 static float c3_swing_t;
 #define C3_SWING_AMP 0.50f          /* radians to each side (about 29 degrees) */
 static void card3d_frame_swing(int mi, int fw, int fh) {
-    c3_setup(mi); c3_fit(mi, c3_px[1]);
+    c3_setup(mi); c3_fit(mi, c3_px[1], 1);
     const char *fix = getenv("NGPLAYER_TEST_SWING");                             /* test: a fixed phase in degrees of the swing */
     if (fix) c3_swing_t = (float)atof(fix) * 0.017453293f / 1.1f; else c3_swing_t += (float)g_dt;
     c3_render(mi, C3_SWING_AMP * sinf(c3_swing_t * 1.1f), c3gl[mi].color2, fw, fh);
