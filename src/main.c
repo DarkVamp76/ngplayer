@@ -5199,8 +5199,8 @@ static void iter(void) {
             if (spent < period * 0.85) SDL_Delay((Uint32)((period * 0.85 - spent) * 1000));
         }
 #else
-        if (!vsync_ok || shot) { if (spent < 0.012) SDL_Delay((Uint32)((0.0167 - spent) * 1000)); }
-        else if (spent < 0.002) SDL_Delay(1);       /* Schutz, falls der Treiber VSync nicht wirklich abwartet */
+        /* never faster than about 60 frames a second, whether or not the driver really waits for the display (some Windows drivers return from the swap at once: hundreds of frames a second, an idle laptop at 50 percent GPU) */
+        if (spent < 0.0155) SDL_Delay((Uint32)((0.0165 - spent) * 1000));
 #endif
 #endif
     }
