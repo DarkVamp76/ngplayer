@@ -209,6 +209,17 @@ static int find_syx(const char *path, char *out, size_t cap, char *name, size_t 
 #endif
 }
 
+/* a file name that names no song: no word of four letters or more (hof_mt32_12_18, s1, 03-04) apart from the usual labels (track, song, music, midi ...) */
+static int name_is_code(const char *n) {
+    static const char *const generic[] = { "track", "song", "songs", "music", "midi", "file", "tune", "sound", "audio", "mus", "bgm", "snd", "demo", "test", "untitled", "new", "output", "export", NULL };
+    char w[64]; size_t k = 0;
+    for (const char *c = n;; c++) {
+        if (*c && ((*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z')) && k < sizeof w - 1) { w[k++] = *c; continue; }
+        if (k >= 4) { w[k] = 0; int g = 0; for (int i = 0; generic[i]; i++) if (!strcasecmp(w, generic[i])) g = 1; if (!g) return 0; }
+        k = 0; if (!*c) break;
+    }
+    return 1;
+}
 /* Sonic Arranger files are named NAME.sa or the Amiga way SA.NAME */
 static int name_is_sa(const char *path) {
     const char *bn = strrchr(path, '/'); bn = bn ? bn + 1 : path;
@@ -286,6 +297,10 @@ Song *song_open_sub(const char *path, int rate, int sub, char *err, size_t errca
         if (!s->title[0]) {                                           /* the file names no song: the file name without its extension */
             const char *bn = strrchr(path, '/'); const char *bs = strrchr(path, '\\'); if (bs > bn) bn = bs; bn = bn ? bn + 1 : path;
             snprintf(s->title, sizeof s->title, "%s", bn); char *dot = strrchr(s->title, '.'); if (dot && dot > s->title) *dot = 0;
+            if (name_is_code(s->title)) {                             /* a name like hof_mt32_12_18 says nothing: the folder (the game) is the title, here and on the MT-32 display */
+                char dir[512]; snprintf(dir, sizeof dir, "%s", path); char *e = strrchr(dir, '/'); char *e2 = strrchr(dir, '\\'); if (e2 > e) e = e2;
+                if (e) { *e = 0; const char *fn = strrchr(dir, '/'); const char *fb = strrchr(dir, '\\'); if (fb > fn) fn = fb; fn = fn ? fn + 1 : dir; if (fn[0] && strcmp(fn, ".") && strcmp(fn, "..")) snprintf(s->title, sizeof s->title, "%s", fn); }
+            }
         }
         s->nch = 16; s->nord = midi_measures(s->mi);                 /* no patterns: the orders are 4/4 measures of 16 rows */
     } else if (sd2_probe(b, (size_t)n)) {
