@@ -111,7 +111,7 @@ struct Midi {
     int notes_ch[NCH];
     int sx_mt32, sx_gs, sx_xg, sx_gm, sx_gm2;                            /* SysEx messages of each kind found in the file (what the file was written for) */
     char lcd[24];
-    uint8_t *syx; size_t syx_len; char syx_name[48]; int syx_msgs;      /* the .syx file next to the MIDI file */
+    uint8_t *syx; size_t syx_len; char syx_name[48]; int syx_msgs; char syx_key[512]; int syx_kept;      /* the .syx file next to the MIDI file */
     uint8_t *sxp; size_t sxn, sxcap;                                     /* every SysEx message of the file as it is (2 bytes length, then F0 .. F7): for the hardware output */
     int hw_ready, hw_mode, hw_setup_done; double hw_base, hw_pos0, hw_sx_free, hw_setup_end; size_t hw_next;      /* hw_next: the next event for the hardware (the SoundFont synth runs on, silent, for the scopes and has its own m->next) */
     size_t setup_end;                                                    /* the index of the first note: what comes before it is the set-up of the file */                      /* the hardware output: the queue time of the song time hw_pos0 */
@@ -162,6 +162,9 @@ static char g_sf_found[512];
 static tsf *g_base;                       /* the loaded SoundFont, shared by all songs (tsf_copy shares the samples) */
 #if NG_HWMIDI
 static MidiHw *g_hw;                      /* the MIDI hardware port while the hardware is the output */
+/* The .syx that the device holds: the path of the file that was sent last, and whether the device is still in the state that file left it in (g_hw_key_ok). The same file again (the next
+ * song of the folder with the one set-up file of the game, or the same song once more: repeat) is not sent again; another file, another folder or any SysEx of a song in between: sent. */
+static char g_hw_key[512]; static int g_hw_key_ok;
 #endif
 
 void midi_set_soundfont(const char *path) {
@@ -390,6 +393,7 @@ static uint8_t *syx_from_smf(const uint8_t *b, size_t n, size_t *outn) {
     }
     *outn = on; return o;
 }
+void midi_set_syx_key(Midi *m, const char *key) { snprintf(m->syx_key, sizeof m->syx_key, "%s", key ? key : ""); }
 void midi_add_syx(Midi *m, const char *name, const uint8_t *b, size_t n) {
     uint8_t *conv = NULL;
     if (n >= 14 && !memcmp(b, "MThd", 4)) { size_t cn = 0; conv = syx_from_smf(b, n, &cn); if (conv) { b = conv; n = cn; } }
@@ -530,6 +534,7 @@ void midi_close(Midi *m) {
 /* ---------------------------------------------------------------- the output: SoundFont or MIDI hardware */
 int midi_set_hardware(int on, const char *want) {
 #if NG_HWMIDI
+    g_hw_key_ok = 0;                          /* the output changes: what the device holds is not known any more */
     if (on) { if (!g_hw) g_hw = midi_hw_open(want); return g_hw != NULL; }
     if (g_hw) { midi_hw_close(g_hw); g_hw = NULL; }
     return 0;
@@ -582,9 +587,12 @@ static void hw_resync(Midi *m) {
     double t = midi_hw_time(g_hw) + 0.06;
     m->hw_pos0 = (double)m->pos / m->rate; m->hw_sx_free = 0;
     if (!m->hw_setup_done) {
-        if (m->sx_mt32) { static const unsigned char rs[11] = { 0xF0, 0x41, 0x10, 0x16, 0x12, 0x7F, 0x00, 0x00, 0x01, 0x00, 0xF7 }; midi_hw_send(g_hw, rs, 11, t); t += sx_gap_msg(rs, 11); }      /* an MT-32: reset all parameters first, so that it starts clean (and the set-up that follows is all it has) */
+        int keep = m->syx_key[0] && g_hw_key_ok && !strcmp(g_hw_key, m->syx_key), own = 0;        /* the device holds this .syx already: no reset, no .syx */
+        m->syx_kept = keep; g_hw_key_ok = 0;
+        if (keep) {}
+        else if (m->sx_mt32) { static const unsigned char rs[11] = { 0xF0, 0x41, 0x10, 0x16, 0x12, 0x7F, 0x00, 0x00, 0x01, 0x00, 0xF7 }; midi_hw_send(g_hw, rs, 11, t); t += sx_gap_msg(rs, 11); }      /* an MT-32: reset all parameters first, so that it starts clean (and the set-up that follows is all it has) */
         else { static const unsigned char gm[6] = { 0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7 }; midi_hw_send(g_hw, gm, 6, t); t += sx_gap_base() + 0.08; }
-        for (size_t k = 0; k < m->syx_len; k++) {
+        for (size_t k = 0; k < m->syx_len && !keep; k++) {
             if (m->syx[k] != 0xF0) continue;
             size_t j = k + 1; while (j < m->syx_len && m->syx[j] != 0xF7) j++;
             if (j < m->syx_len) { midi_hw_send(g_hw, m->syx + k, (int)(j - k + 1), t); t += sx_gap_msg(m->syx + k, (int)(j - k + 1)); k = j; }
@@ -600,9 +608,10 @@ static void hw_resync(Midi *m) {
                     k = q;
                 }
                 if (dup) continue;
-                midi_hw_send(g_hw, p + 2, n, t); t += sx_gap_msg(p + 2, n);
+                midi_hw_send(g_hw, p + 2, n, t); t += sx_gap_msg(p + 2, n); own = 1;
             }
         }
+        if (m->syx_key[0] && !own) { snprintf(g_hw_key, sizeof g_hw_key, "%s", m->syx_key); g_hw_key_ok = 1; }
         m->hw_setup_done = 1; t += 0.1; m->hw_setup_end = t;
     }
     int prog[NCH], bend[NCH][2], cc[NCH][128];
@@ -635,7 +644,7 @@ static void hw_event(Midi *m, size_t i) {
     case EV_PROG: b[0] = (unsigned char)(0xC0 | e->ch); b[1] = e->a; midi_hw_send(g_hw, b, 2, at); break;
     case EV_CC: b[0] = (unsigned char)(0xB0 | e->ch); b[1] = e->a; b[2] = e->b; midi_hw_send(g_hw, b, 3, at); break;
     case EV_BEND: b[0] = (unsigned char)(0xE0 | e->ch); b[1] = e->a; b[2] = e->b; midi_hw_send(g_hw, b, 3, at); break;
-    case EV_SYSEX: { const uint8_t *p = m->sxp + e->val; int n = p[0] | (p[1] << 8); if (at < m->hw_sx_free) at = m->hw_sx_free; midi_hw_send(g_hw, p + 2, n, at); m->hw_sx_free = at + sx_gap_msg(p + 2, n); break; }
+    case EV_SYSEX: { g_hw_key_ok = 0; const uint8_t *p = m->sxp + e->val; int n = p[0] | (p[1] << 8); if (at < m->hw_sx_free) at = m->hw_sx_free; midi_hw_send(g_hw, p + 2, n, at); m->hw_sx_free = at + sx_gap_msg(p + 2, n); break; }
     default: break;                                                             /* the resets are in the SysEx messages themselves, the tempo is in the times */
     }
 }
@@ -747,7 +756,7 @@ void midi_info(const Midi *m, MidiInfo *out) {
     const char *s = m->sx_mt32 ? "MT-32" : m->sx_gs ? "GS" : m->sx_xg ? "XG" : m->sx_gm2 ? "GM2" : "GM";
     snprintf(out->standard, sizeof out->standard, "%s", s);
     out->standard_known = m->sx_mt32 || m->sx_gs || m->sx_xg || m->sx_gm2 || m->sx_gm;
-    snprintf(out->lcd, sizeof out->lcd, "%s", m->lcd); snprintf(out->syx, sizeof out->syx, "%s", m->syx_name); out->syx_msgs = m->syx_msgs;
+    snprintf(out->lcd, sizeof out->lcd, "%s", m->lcd); snprintf(out->syx, sizeof out->syx, "%s", m->syx_name); out->syx_msgs = m->syx_msgs; out->syx_kept = m->syx_kept;
 }
 void midi_chan_fx(const Midi *m, int c, MidiChanFx *o) {
     c &= 15; o->expr = 127; o->reverb = 40; o->chorus = 0; o->sustain = 0; o->bend = 0; o->mod = m->cc1[c];
@@ -784,6 +793,7 @@ const char *midi_output_name(void) { return "SoundFont"; }
 int midi_activity(void) { return 0; }
 void midi_idle(Midi *m) { (void)m; }
 void midi_add_syx(Midi *m, const char *n, const uint8_t *b, size_t l) { (void)m; (void)n; (void)b; (void)l; }
+void midi_set_syx_key(Midi *m, const char *k) { (void)m; (void)k; }
 int midi_chan_program(const Midi *m, int c) { (void)m; (void)c; return 0; }
 int midi_chan_bank(const Midi *m, int c) { (void)m; (void)c; return 0; }
 int midi_chan_is_drum(const Midi *m, int c) { (void)m; return c == 9; }
