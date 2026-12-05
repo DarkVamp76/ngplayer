@@ -111,7 +111,7 @@ struct Midi {
     int notes_ch[NCH];
     int sx_mt32, sx_gs, sx_xg, sx_gm, sx_gm2;                            /* SysEx messages of each kind found in the file (what the file was written for) */
     char lcd[24];
-    uint8_t *syx; size_t syx_len; char syx_name[48]; int syx_msgs; char syx_key[512]; int syx_kept;      /* the .syx file next to the MIDI file */
+    uint8_t *syx; size_t syx_len; char syx_name[48]; int syx_msgs; char syx_key[512]; int syx_kept; char disp_title[24];      /* the .syx file next to the MIDI file */
     uint8_t *sxp; size_t sxn, sxcap;                                     /* every SysEx message of the file as it is (2 bytes length, then F0 .. F7): for the hardware output */
     int hw_ready, hw_mode, hw_setup_done; double hw_base, hw_pos0, hw_sx_free, hw_setup_end; size_t hw_next;      /* hw_next: the next event for the hardware (the SoundFont synth runs on, silent, for the scopes and has its own m->next) */
     size_t setup_end;                                                    /* the index of the first note: what comes before it is the set-up of the file */                      /* the hardware output: the queue time of the song time hw_pos0 */
@@ -393,6 +393,10 @@ static uint8_t *syx_from_smf(const uint8_t *b, size_t n, size_t *outn) {
     }
     *outn = on; return o;
 }
+void midi_set_display_title(Midi *m, const char *t) {        /* the title of the player: shown on the MT-32 display when neither the file nor its .syx sends a display text */
+    size_t k = 0; for (const unsigned char *c = (const unsigned char *)(t ? t : ""); *c && k < 20; c++) m->disp_title[k++] = (*c >= 0x20 && *c < 0x7F) ? (char)*c : '?';
+    m->disp_title[k] = 0;
+}
 void midi_set_syx_key(Midi *m, const char *key) { snprintf(m->syx_key, sizeof m->syx_key, "%s", key ? key : ""); }
 void midi_add_syx(Midi *m, const char *name, const uint8_t *b, size_t n) {
     uint8_t *conv = NULL;
@@ -592,6 +596,14 @@ static void hw_resync(Midi *m) {
         if (keep) {}
         else if (m->sx_mt32) { static const unsigned char rs[11] = { 0xF0, 0x41, 0x10, 0x16, 0x12, 0x7F, 0x00, 0x00, 0x01, 0x00, 0xF7 }; midi_hw_send(g_hw, rs, 11, t); t += sx_gap_msg(rs, 11); }      /* an MT-32: reset all parameters first, so that it starts clean (and the set-up that follows is all it has) */
         else { static const unsigned char gm[6] = { 0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7 }; midi_hw_send(g_hw, gm, 6, t); t += sx_gap_base() + 0.08; }
+        if (m->sx_mt32 && !m->lcd[0] && m->disp_title[0]) {                       /* an MT-32 and no display text of its own anywhere: our title, once, BEFORE the .syx (the display shows it during the whole transfer; with the first note it gives way to the activity of the parts) (centred, 20 characters; the display text message) */
+            uint8_t msg[28]; size_t L = strlen(m->disp_title), pad = (20 - L) / 2, k = 0;
+            msg[k++] = 0xF0; msg[k++] = 0x41; msg[k++] = 0x10; msg[k++] = 0x16; msg[k++] = 0x12; msg[k++] = 0x20; msg[k++] = 0; msg[k++] = 0;
+            for (size_t i = 0; i < 20; i++) msg[k++] = (i >= pad && i - pad < L) ? (uint8_t)m->disp_title[i - pad] : ' ';
+            int sum = 0; for (size_t i = 5; i < k; i++) sum += msg[i];
+            msg[k++] = (uint8_t)((128 - sum % 128) % 128); msg[k++] = 0xF7;
+            midi_hw_send(g_hw, msg, (int)k, t); t += sx_gap_msg(msg, (int)k);
+        }
         for (size_t k = 0; k < m->syx_len && !keep; k++) {
             if (m->syx[k] != 0xF0) continue;
             size_t j = k + 1; while (j < m->syx_len && m->syx[j] != 0xF7) j++;
@@ -794,6 +806,7 @@ int midi_activity(void) { return 0; }
 void midi_idle(Midi *m) { (void)m; }
 void midi_add_syx(Midi *m, const char *n, const uint8_t *b, size_t l) { (void)m; (void)n; (void)b; (void)l; }
 void midi_set_syx_key(Midi *m, const char *k) { (void)m; (void)k; }
+void midi_set_display_title(Midi *m, const char *t) { (void)m; (void)t; }
 int midi_chan_program(const Midi *m, int c) { (void)m; (void)c; return 0; }
 int midi_chan_bank(const Midi *m, int c) { (void)m; (void)c; return 0; }
 int midi_chan_is_drum(const Midi *m, int c) { (void)m; return c == 9; }

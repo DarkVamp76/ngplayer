@@ -31,6 +31,7 @@ typedef struct { double t0, t1; uint8_t ch, key, vel; } MidiNote;     /* a note 
 typedef struct { char title[96], copyright[96], standard[12], lcd[24], syx[48]; int syx_kept, syx_msgs, format, ntracks, division, notes, tempo_bpm, standard_known; int mt_reverb[3]; } MidiInfo;       /* standard: "MT-32", "GS", "XG", "GM2" or "GM" (from the SysEx messages of the file; standard_known = 0: none named, played as GM); lcd: the display text a MT-32 / SC-55 file sends */
 void  midi_info(const Midi *m, MidiInfo *out);
 void  midi_set_syx_key(Midi *m, const char *path);       /* the path of the .syx file: the hardware sends the same file only once (until the output or the file changes) */
+void  midi_set_display_title(Midi *m, const char *title);       /* for the MT-32 hardware: shown on its display when the file and its .syx send no display text */
 void  midi_hint_mt32(Midi *m);
 void  midi_add_syx(Midi *m, const char *name, const uint8_t *data, size_t len);       /* the .syx file next to the MIDI file (read first; the standard and the display text come from it) */                                       /* the file name says MT-32 (.m32) */
 
