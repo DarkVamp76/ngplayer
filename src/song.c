@@ -279,7 +279,7 @@ Song *song_open_sub(const char *path, int rate, int sub, char *err, size_t errca
         if (dot && !strcasecmp(dot, ".m32")) midi_hint_mt32(s->mi);          /* .m32: written for the MT-32 */
         {   /* a .syx file with the same name next to the MIDI file: it comes first */
             char sp[700], nm[96];
-            if (find_syx(path, sp, sizeof sp, nm, sizeof nm)) { FILE *sf = fopen(sp, "rb"); if (sf) { fseek(sf, 0, SEEK_END); long sn = ftell(sf); fseek(sf, 0, SEEK_SET); if (sn > 0 && sn < (4L << 20)) { uint8_t *sb = (uint8_t *)malloc((size_t)sn); if (sb && fread(sb, 1, (size_t)sn, sf) == (size_t)sn) midi_add_syx(s->mi, nm, sb, (size_t)sn); free(sb); } fclose(sf); } }
+            if (find_syx(path, sp, sizeof sp, nm, sizeof nm)) { FILE *sf = fopen(sp, "rb"); if (sf) { fseek(sf, 0, SEEK_END); long sn = ftell(sf); fseek(sf, 0, SEEK_SET); if (sn > 0 && sn < (4L << 20)) { uint8_t *sb = (uint8_t *)malloc((size_t)sn); if (sb && fread(sb, 1, (size_t)sn, sf) == (size_t)sn) { midi_add_syx(s->mi, nm, sb, (size_t)sn); midi_set_syx_key(s->mi, sp); } free(sb); } fclose(sf); } }
         }
         midi_info(s->mi, &mi);
         s->kind = K_MIDI; s->fmt = "MIDI"; snprintf(s->title, sizeof s->title, "%s", mi.title);
@@ -1391,7 +1391,7 @@ void song_info(const Song *s, SongInfo *o) {
         else if (!strcmp(mi.standard, "XG")) info_add(o, "General MIDI with the Yamaha XG extensions");
         else if (!strcmp(mi.standard, "GM2")) info_add(o, "General MIDI 2");
         else info_add(o, mi.standard_known ? "General MIDI" : "No standard named in the file: played as General MIDI");
-        if (mi.syx[0]) info_add(o, "Setup file: %s (%d messages), read first", mi.syx, mi.syx_msgs);
+        if (mi.syx[0]) info_add(o, mi.syx_kept ? "Setup file: %s (%d messages), already in the device" : "Setup file: %s (%d messages), read first", mi.syx, mi.syx_msgs);
         if (mi.lcd[0]) info_add(o, "Display text: \"%s\"", mi.lcd);
         if (mi.copyright[0]) info_add(o, "%s", mi.copyright);
         info_add(o, "%d tracks, %d ticks per quarter note", mi.ntracks, mi.division & 0x8000 ? 0 : mi.division);
