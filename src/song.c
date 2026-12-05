@@ -297,7 +297,8 @@ Song *song_open_sub(const char *path, int rate, int sub, char *err, size_t errca
         if (!s->title[0]) {                                           /* the file names no song: the file name without its extension */
             const char *bn = strrchr(path, '/'); const char *bs = strrchr(path, '\\'); if (bs > bn) bn = bs; bn = bn ? bn + 1 : path;
             snprintf(s->title, sizeof s->title, "%s", bn); char *dot = strrchr(s->title, '.'); if (dot && dot > s->title) *dot = 0;
-            if (name_is_code(s->title)) {                             /* a name like hof_mt32_12_18 says nothing: the folder (the game) is the title, here and on the MT-32 display */
+            if (name_is_code(s->title) && mi.lcd[0]) snprintf(s->title, sizeof s->title, "%s", mi.lcd);      /* the display text that the file or its .syx sends beats the folder */
+            else if (name_is_code(s->title)) {                        /* a name like hof_mt32_12_18 says nothing: the folder (the game) is the title, here and on the MT-32 display */
                 char dir[512]; snprintf(dir, sizeof dir, "%s", path); char *e = strrchr(dir, '/'); char *e2 = strrchr(dir, '\\'); if (e2 > e) e = e2;
                 if (e) { *e = 0; const char *fn = strrchr(dir, '/'); const char *fb = strrchr(dir, '\\'); if (fb > fn) fn = fb; fn = fn ? fn + 1 : dir; if (fn[0] && strcmp(fn, ".") && strcmp(fn, "..")) snprintf(s->title, sizeof s->title, "%s", fn); }
             }
