@@ -303,6 +303,7 @@ Song *song_open_sub(const char *path, int rate, int sub, char *err, size_t errca
                 if (e) { *e = 0; const char *fn = strrchr(dir, '/'); const char *fb = strrchr(dir, '\\'); if (fb > fn) fn = fb; fn = fn ? fn + 1 : dir; if (fn[0] && strcmp(fn, ".") && strcmp(fn, "..")) snprintf(s->title, sizeof s->title, "%s", fn); }
             }
         }
+        midi_set_display_title(s->mi, s->title);
         s->nch = 16; s->nord = midi_measures(s->mi);                 /* no patterns: the orders are 4/4 measures of 16 rows */
     } else if (sd2_probe(b, (size_t)n)) {
         int e = 0;
