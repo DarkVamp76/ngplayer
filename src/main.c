@@ -177,9 +177,10 @@ int ios_media_poll(void);
 void ios_media_modes(int rnd, int rpt);                                           /* ios_glue.m: RND / RPT state for the CarPlay buttons */
 void ios_media_set_list(int start, int n, const char *const *labels, const char *const *tags, const unsigned *rgb, int cur);      /* ios_glue.m: a window of the playlist for the first CarPlay screen (labels of the entries start .. start+n-1, their format tags and colours 0xRRGGBB, cur = the playing one) */
 int ios_audio_event_poll(void);                                                    /* ios_glue.m: 1 = the route changed / an interruption ended (reopen the output), 2 = pause (the route fell back to the built-in speaker) */
+void ios_media_set_cover_icon(const char *fmtname);                                  /* ios_glue.m: the format picture that the next ios_media_set_cover draws at the lower right ("" = none) */
 void ios_media_set_cover(const unsigned char *px, int w, int h);                    /* ios_glue.m: the cover of the song (RGBA, bottom row first, as glReadPixels gives it); NULL = none */
 void ios_media_set_cover_text(const char *title, const char *by, float ar, float ag, float ab, float br, float bg, float bb);   /* ios_glue.m: a cover drawn on the CPU (for the background, where the GPU may not be used): gradient from the colour a to b, title, artist */
-int ios_media_set_cover_card(int kind, const char *title, const char *by, float ar, float ag, float ab, const char *rows);   /* ios_glue.m: the bundled picture card-<kind>.png of the sound card (without text) with the title, the artist and "ngPlayer" written on it, as the cover; 0 = there is none (then the CPU cover is drawn) */
+int ios_media_set_cover_card(int kind, const char *title, const char *by, float ar, float ag, float ab, const char *rows, const char *fmtname);   /* ios_glue.m: the bundled picture card-<kind>.png of the sound card (without text) with the title, the artist and "ngPlayer" written on it, as the cover; 0 = there is none (then the CPU cover is drawn) */
 float ios_output_latency_ms(void);                                               /* ios_glue.m: latency of the current output route in ms (AirPlay: ~2000) */
 void ios_audio_longform(void);                                                    /* ios_glue.m: AirPlay 2 (HomePod) needs the long-form route sharing policy */
 void ios_airplay_place(SDL_Window *win, float x, float y, float size, int visible);   /* ios_glue.m: the native AirPlay button over the window (points) */
@@ -4338,7 +4339,7 @@ static void cover_fallback(void) {                    /* in the background: no G
         n += snprintf(rows + n, sizeof rows - n, "TRACKER\t%s\nFORMAT\t%s\nVOICES\t%d %s\nBEST PLAYED ON\t%s\n", si.tracker, si.format, si.voices, si.voice_unit, best_played_on(chip_kind()));
         if (maid > 0) n += snprintf(rows + n, sizeof rows - n, "MOD ARCHIVE\t#%d\n", maid);
         for (int i = 0; i < si.nextra && i < 3 && n < (int)sizeof rows - 100; i++) n += snprintf(rows + n, sizeof rows - n, "\t%s\n", si.extra[i]); }
-    if (ios_media_set_cover_card(chip_kind(), title, g_cover_by, acc.r, acc.g, acc.b, rows)) return;     /* the picture of the sound card (bundled with the app) with the title and the artist written on it */
+    if (ios_media_set_cover_card(chip_kind(), title, g_cover_by, acc.r, acc.g, acc.b, rows, (cur >= 0 && cur < npl) ? FMT_NAME[entry_fmt(&pl[cur])] : "")) return;     /* the picture of the sound card (bundled with the app) with the title and the artist written on it */
     ios_media_set_cover_text(title, g_cover_by, acc.r, acc.g, acc.b, BG0.r, BG0.g, BG0.b);
 }
 #endif
@@ -4353,37 +4354,45 @@ static void cover_render(int dw, int dh) {
     gfx_set_params(COVER_PX, COVER_PX, 1.0f); gfx_set_texture(fonttex);
     set_additive(0);
     rect_grad(0, 0, COVER_PX, COVER_PX, mix(BG0, acc, 0.32f), BG0);
-    const float fs = 50, maxw = 520;
-    char l1[160] = "", l2[160] = "";
-    if (text_width(title, fs) <= maxw) snprintf(l1, sizeof l1, "%s", title);
-    else {
-        int cut = -1, n = (int)strlen(title);
-        for (int i = 1; i < n; i++) if (title[i] == ' ') { char tmp[160]; memcpy(tmp, title, (size_t)i); tmp[i] = 0; if (text_width(tmp, fs) <= maxw) cut = i; else break; }
-        if (cut < 1) { cut = n; char tmp[160]; while (cut > 1) { memcpy(tmp, title, (size_t)cut); tmp[cut] = 0; if (text_width(tmp, fs) <= maxw) break; cut--; } }
-        memcpy(l1, title, (size_t)cut); l1[cut] = 0;
-        const char *r = title + cut; while (*r == ' ') r++;
-        snprintf(l2, sizeof l2, "%s", r); fit_text(l2, maxw, fs);
+    const float fs = 40, maxw = 322, tx0 = 34;      /* the card on top; below it the text on the left (up to 3 lines of title, the artist) and the format picture on the right */
+    char tl[3][160] = { "", "", "" }; int nl = 0;
+    {   /* the title wrapped at maxw: words, at most 3 lines, the last one cut with "..." */
+        const char *p = title;
+        while (*p && nl < 3) {
+            while (*p == ' ') p++;
+            if (!*p) break;
+            char cur_l[160] = ""; int n = 0, lastsp = -1, len = (int)strlen(p);
+            for (int k = 1; k <= len && k < 159; k++) {
+                memcpy(cur_l, p, (size_t)k); cur_l[k] = 0;
+                if (text_width(cur_l, fs) > maxw) break;
+                n = k; if (p[k] == ' ' || p[k] == 0) lastsp = k;
+            }
+            if (n == 0) n = 1;
+            int cut = (n == len) ? n : (lastsp > 0 ? lastsp : n);
+            memcpy(tl[nl], p, (size_t)cut); tl[nl][cut] = 0; p += cut; nl++;
+        }
+        if (*p) { while (*p == ' ') p++; if (*p) { char tmp[200]; snprintf(tmp, sizeof tmp, "%s%s", tl[nl - 1], p); snprintf(tl[nl - 1], sizeof tl[0], "%s", tmp); fit_text(tl[nl - 1], maxw, fs); } }
     }
-    char byl[80] = ""; if (g_cover_by[0]) { snprintf(byl, sizeof byl, "by %s", g_cover_by); fit_text(byl, maxw, 32); }
-    const float cyc = l2[0] ? 190.0f : 235.0f;       /* two lines of title (and the artist): the card sits higher, so that the lower part has room */
+    char byl[80] = ""; if (g_cover_by[0]) { snprintf(byl, sizeof byl, "%s", g_cover_by); fit_text(byl, maxw, 28); }
+    const float cyc = 190.0f;
     set_additive(1); blob(300, cyc, 150, alpha(acc, 0.50f)); set_additive(0);
     if (kind > 0) {
-        float cw = l2[0] ? 440 : 500, chh = cw / c3_box_aspect(kind - 1);
-        if (l2[0] && chh > 230) { chh = 230; cw = chh * c3_box_aspect(kind - 1); }       /* two lines of title: the card is a little smaller */
+        float cw = 500, chh = cw / c3_box_aspect(kind - 1);
+        if (chh > 230) { chh = 230; cw = chh * c3_box_aspect(kind - 1); }
         tex_quad(c3_texture_swing(kind - 1), (COVER_PX - cw) / 2, cyc - chh / 2, cw, chh, C(1, 1, 1, 1));
     }
-    float ty = l2[0] ? (byl[0] ? 336 : 360) : (byl[0] ? 396 : 420);
-    text((COVER_PX - text_width(l1, fs)) / 2, ty, fs, TXT, l1);
-    if (l2[0]) text((COVER_PX - text_width(l2, fs)) / 2, ty + 58, fs, TXT, l2);
-    if (byl[0]) text((COVER_PX - text_width(byl, 32)) / 2, ty + (l2[0] ? 124 : 66), 32, DIM, byl);
-    rect(250, 530, 100, 4, alpha(acc, 0.9f));
-    text((COVER_PX - text_width("ngPlayer", 26)) / 2, 548, 26, acc, "ngPlayer");
+    float ty = 346;
+    for (int k = 0; k < nl; k++) text(tx0, ty + (float)k * 48, fs, TXT, tl[k]);
+    if (byl[0]) text(tx0, ty + (float)nl * 48 + 6, 28, DIM, byl);
+    rect(tx0, 530, 90, 4, alpha(acc, 0.9f));
+    text(tx0, 544, 26, acc, "ngPlayer");
     flush();
     gfx_read_pixels(COVER_PX, COVER_PX, cv_buf);
     gfx_target_end(cv_tex);
 #ifdef __EMSCRIPTEN__
     web_media_set_cover(cv_buf, COVER_PX, COVER_PX, g_cover_gen);
 #else
+    ios_media_set_cover_icon((cur >= 0 && cur < npl) ? FMT_NAME[entry_fmt(&pl[cur])] : "");
     ios_media_set_cover(cv_buf, COVER_PX, COVER_PX);
 #endif
 }
