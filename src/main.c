@@ -72,11 +72,12 @@ static Song *g_song;
 static int g_paused, g_ended;
 static float g_vol = 0.8f;
 static int g_midi_hw;                       /* MIDI files: 1 = the output is real MIDI hardware (key H; Linux), saved in the settings */
-/* ngplayer.conf (next to settings.ini, written by hand, never by the player): midi_output = last | hardware | soundfont, midi_device = a part of the name or client:port */
+/* ngplayer.conf (next to settings.ini, written by hand; the player only changes the two midi lines when the MIDI output is chosen in the Setup window): midi_output = last | hardware | soundfont, midi_device = a part of the name or client:port */
 static int g_conf_midi;                      /* 0 = as last time (settings.ini), 1 = always the hardware, 2 = always the SoundFont */
 static char g_conf_dev[128];
 static int g_hw_user_off;                    /* the hardware was switched off with H in this session: no new attempt when a MIDI file starts */
-static const char *midi_dev(void) { const char *e = getenv("NGPLAYER_MIDI_OUT"); return e && *e ? e : g_conf_dev[0] ? g_conf_dev : NULL; }
+static char g_set_dev[96];                   /* the MIDI port chosen in the Setup window (client name), saved in settings.ini */
+static const char *midi_dev(void) { const char *e = getenv("NGPLAYER_MIDI_OUT"); return e && *e ? e : g_conf_dev[0] ? g_conf_dev : g_set_dev[0] ? g_set_dev : NULL; }
 static int vol_drag;                 /* a finger / the pointer holds the volume slider */
 static volatile unsigned long long g_frames;
 static float g_lag_ms = 46.0f;                 /* A/V sync: how long the picture is held back behind the rendered sound (iOS: the latency of the output route) */
@@ -2268,6 +2269,109 @@ static void midi_toggle_output(void) {
     else snprintf(toast_txt, sizeof toast_txt, "MIDI output: %s", midi_output_name());
     toast_t = 2.5f;
 }
+/* ---- the Setup window (key M): the MIDI output - the SoundFont (software) or one of the MIDI ports of the system (hardware interface, other synth), chosen with a click ---- */
+#ifndef __EMSCRIPTEN__
+static void settings_save(void);
+#endif
+#define MS_MAX 16
+static int ms_changed;                            /* the MIDI output was chosen in the Setup window: ngplayer.conf is brought up to date when settings are saved */
+static int ms_open, ms_n, ms_sel;                 /* ms_sel: the line the keyboard stands on (0 = SoundFont, i = port i - 1) */
+static MidiOutPort ms_port[MS_MAX];
+static Uint32 ms_t;
+static void ms_refresh(void) { ms_n = NG_HWMIDI ? midi_output_ports(ms_port, MS_MAX) : 0; ms_t = SDL_GetTicks(); }
+static void ms_geom(float *x, float *y, float *w, float *h, float *rowh) {
+    *w = view_w - 24 < 600 ? view_w - 24 : 600; *rowh = 46;
+    *h = 128 + (float)(1 + (ms_n ? ms_n : 1)) * *rowh + 34;
+    if (*h > view_h - 24) *h = view_h - 24;
+    *x = (view_w - *w) / 2; *y = (view_h - *h) / 2;
+}
+static void midi_setup_show(int on) {
+    if (on && !NG_HWMIDI) { snprintf(toast_txt, sizeof toast_txt, "MIDI hardware output: Linux only"); toast_t = 2.0f; return; }
+    ms_open = on; if (on) { ms_refresh(); ms_sel = 0; if (midi_hardware_on()) for (int i = 0; i < ms_n; i++) if (!strcmp(midi_output_id(), ms_port[i].id)) ms_sel = i + 1; }
+}
+/* the button that opens the Setup window: three sliders (and its name when there is room), like the one of ngSid; shown where the MIDI output can be chosen */
+static void draw_setup_button(float gx, float cy, int label) {
+    if (!NG_HWMIDI) return;
+    const float gs = 34; const float tw = label ? 62.0f : 0.0f;
+    int gh = hit(gx, cy - gs / 2, gs + tw, gs);
+    if (label) text(gx + gs + 8, cy - 7, 12, ms_open ? VC[2] : (gh ? TXT : DIM), "SETUP");
+    rrect(gx, cy - gs / 2, gs, gs, 10, alpha(ms_open ? VC[2] : (gh ? VC[0] : EDGE), ms_open ? 0.28f : (gh ? 0.30f : 0.35f)));
+    col gc = gh || ms_open ? TXT : DIM;
+    for (int k = 0; k < 3; k++) { float yy = cy - 8 + (float)k * 8; rect(gx + 8, yy, gs - 16, 2, gc); rrect(gx + 10 + (float)((k * 7 + 3) % 12), yy - 3, 6, 8, 3, gc); }
+    if (clicked(gx, cy - gs / 2, gs + tw, gs)) { midi_setup_show(!ms_open); click = 0; }
+}
+static void midi_apply(int row) {                 /* row 0 = SoundFont, row i = port i - 1 */
+    if (!NG_HWMIDI) return;
+    if (g_dev) SDL_LockAudioDevice(g_dev);
+    midi_set_hardware(0, NULL);
+    int on = 0;
+    if (row > 0 && row <= ms_n) on = midi_set_hardware(1, ms_port[row - 1].id);
+    if (g_dev) SDL_UnlockAudioDevice(g_dev);
+    g_midi_hw = on; g_hw_user_off = !on;
+    if (row > 0 && row <= ms_n && !on) snprintf(toast_txt, sizeof toast_txt, "Could not open %s", ms_port[row - 1].client);
+    else if (on) { snprintf(g_set_dev, sizeof g_set_dev, "%s", ms_port[row - 1].client); snprintf(toast_txt, sizeof toast_txt, "MIDI output: %s", midi_output_name()); }
+    else snprintf(toast_txt, sizeof toast_txt, "MIDI output: SoundFont");
+    toast_t = 2.5f; ms_refresh(); ms_sel = row; ms_changed = 1;
+#ifndef __EMSCRIPTEN__
+    settings_save();
+#endif
+}
+static int ms_row_at(float cx, float cy) {        /* the line under a point, -1 = none */
+    float x, y, w, h, rh; ms_geom(&x, &y, &w, &h, &rh);
+    float ry = y + 112;
+    int rows = 1 + (ms_n ? ms_n : 0);
+    for (int i = 0; i < rows; i++) { float yy = ry + (float)i * rh + (i > 0 ? 0 : 0); if (cx >= x + 16 && cx < x + w - 16 && cy >= yy && cy < yy + rh - 6) return i; }
+    return -1;
+}
+static void midi_setup_click(float cx, float cy) {  /* a click or tap while the window is open: a line chooses, outside closes */
+    float x, y, w, h, rh; ms_geom(&x, &y, &w, &h, &rh);
+    if (cx < x || cx >= x + w || cy < y || cy >= y + h) { ms_open = 0; return; }
+    if (cx >= x + w - 52 && cx < x + w - 14 && cy >= y + 14 && cy < y + 50) { ms_open = 0; return; }       /* the x */
+    int r = ms_row_at(cx, cy); if (r >= 0) midi_apply(r);
+}
+static void midi_setup_key(const SDL_KeyboardEvent *k) {
+    int rows = 1 + ms_n;
+    switch (k->keysym.sym) {
+    case SDLK_ESCAPE: case SDLK_m: ms_open = 0; break;
+    case SDLK_UP: if (ms_sel > 0) ms_sel--; break;
+    case SDLK_DOWN: if (ms_sel + 1 < rows) ms_sel++; break;
+    case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: midi_apply(ms_sel); break;
+    case SDLK_r: ms_refresh(); break;
+    default: break;
+    }
+}
+static void draw_midi_setup(void) {
+    if (!ms_open) return;
+    if (SDL_GetTicks() - ms_t > 1500) { int old = ms_n; ms_refresh(); if (ms_n != old && ms_sel > ms_n) ms_sel = ms_n; }       /* an interface that is plugged in or pulled out shows up */
+    float x, y, w, h, rh; ms_geom(&x, &y, &w, &h, &rh);
+    rect(0, 0, view_w, view_h, C(0, 0, 0, 0.60f));
+    card(x, y, w, h, 0);
+    text(x + 24, y + 22, 22, TXT, "SETUP");
+    float xx = x + w - 52, xy = y + 16; int xh = hit(xx, xy, 32, 32);
+    rrect(xx, xy, 32, 32, 9, alpha(xh ? VC[0] : EDGE, xh ? 0.30f : 0.35f));
+    text(xx + 11, xy + 6, 18, xh ? TXT : DIM, "x");
+    text(x + 24, y + 74, 12, DIM, "MIDI OUTPUT");
+    rect(x + 24, y + 94, w - 48, 1, alpha(EDGE, 0.5f));
+    const int hw_on = midi_hardware_on(); const char *cur_id = midi_output_id();
+    float ry = y + 112;
+    for (int i = 0; i < 1 + (ms_n ? ms_n : 0); i++) {
+        float yy = ry + (float)i * rh;
+        int sel = i == 0 ? !hw_on : (hw_on && !strcmp(cur_id, ms_port[i - 1].id));
+        int hv = hit(x + 16, yy, w - 32, rh - 6) || ms_sel == i;
+        rrect(x + 16, yy, w - 32, rh - 6, 9, alpha(sel ? OKC : (hv ? VC[0] : EDGE), sel ? 0.20f : (hv ? 0.22f : 0.0f)));
+        rrect(x + 30, yy + (rh - 6) / 2 - 8, 16, 16, 8, alpha(sel ? OKC : FAINT, sel ? 1.0f : 0.5f));
+        if (sel) rrect(x + 34, yy + (rh - 6) / 2 - 4, 8, 8, 4, BG1);
+        char lb[160]; snprintf(lb, sizeof lb, "%s", i == 0 ? "SoundFont (software synth)" : ms_port[i - 1].label);
+        fit_text(lb, w - 48 - 40 - 90, 16);
+        text(x + 60, yy + (rh - 6) / 2 - 9, 16, sel ? TXT : DIM, lb);
+        const char *tag = i == 0 ? "built in" : ms_port[i - 1].hw ? "MIDI port" : "program";       /* a kernel port is a MIDI interface (what hangs on it - a synth, a keyboard, a Roland - is not known); a user-space client is a program such as FluidSynth */
+        text(x + w - 32 - text_width(tag, 12) - 6, yy + (rh - 6) / 2 - 7, 12, sel ? OKC : FAINT, tag);
+    }
+    if (!ms_n) text(x + 60, ry + rh + 4, 13, WARN, "no MIDI output port found - plug the interface in");
+    float fy = y + h - 30;
+    if (g_conf_midi || g_conf_dev[0]) text(x + 24, fy - 18, 12, WARN, "your choice is also written to ngplayer.conf (midi_output / midi_device)");
+    text(x + 24, fy, 12, FAINT, w < 520 ? "tap a line  \xb7  tap outside to close" : "Click a line  \xb7  Up / Down + Enter  \xb7  R rescans  \xb7  M or Esc closes");
+}
 /* MIDI: seek by seconds (Left / Right: 10 s, the last bar of a file goes on to the next one) */
 static void seek_midi_by(double d) {
     if (!g_song || !song_is_midi(g_song)) return;
@@ -3434,12 +3538,13 @@ static void draw_ui(double t) {
             }
         }
         float vx = bx + bw - 250, vw = 200;
-        float hmax = (vx - 56) - (bx + 190);        /* free room for the hints, left of the VOL label */
+        const float sgx = vx - 44 - 16 - 96;              /* the Setup button (Linux): left of the VOL label */
+        float hmax = ((NG_HWMIDI ? sgx - 12 : vx - 56)) - (bx + 190);        /* free room for the hints, left of the VOL label (and the Setup button) */
         {
             char l1[160] = "Space pause  \xb7  Left/Right seek (subsong)  \xb7  Up/Down track  \xb7  Shift+arrows channels", l2[160];
             if (g_song && song_is_midi(g_song)) {
 #if NG_HWMIDI
-                snprintf(l1, sizeof l1, "Space pause  \xb7  Left/Right \xb1" "10 s  \xb7  Up/Down track  \xb7  H %s", midi_hardware_on() ? "SoundFont" : "hardware");
+                snprintf(l1, sizeof l1, "Space pause  \xb7  Left/Right \xb1" "10 s  \xb7  Up/Down track  \xb7  M MIDI setup  \xb7  H %s", midi_hardware_on() ? "SoundFont" : "hardware");
 #else
                 snprintf(l1, sizeof l1, "Space pause  \xb7  Left/Right \xb1" "10 s  \xb7  Up/Down track");        /* no MIDI hardware output here (web, macOS for now) */
 #endif
@@ -3454,6 +3559,7 @@ static void draw_ui(double t) {
             text(bx + 190, cy + 2, 12, FAINT, l2);
         }
 #if !(defined(__APPLE__) && TARGET_OS_IPHONE)                /* no volume slider on iOS: the device has its buttons */
+        draw_setup_button(sgx, cy, 1);
         text(vx - 44, cy - 8, 12, DIM, "VOL");
         rrect(vx, cy - 3, vw, 6, 3, alpha(FAINT, 0.35f));
         rrect(vx, cy - 3, 6 + (vw - 6) * g_vol, 6, 3, VC[0]);
@@ -3772,7 +3878,8 @@ static void draw_ui_portrait(float W, float H) {
         draw_rpt_chip(bx + 296, cy - 11, 38); draw_rand_chip(bx + 340, cy - 11, 38);       /* RPT and RND in the bar (the room of the volume slider): reachable with the list open, too */
 #endif
 #if !(defined(__APPLE__) && TARGET_OS_IPHONE)                /* no volume slider on iOS: the device has its buttons */
-        float vx = bx + 306, vw = bw - 306 - 22;
+        if (NG_HWMIDI) draw_setup_button(bx + 296, cy, 0);
+        float vx = bx + (NG_HWMIDI ? 346 : 306), vw = bw - (NG_HWMIDI ? 346 : 306) - 22;
         rrect(vx, cy - 3, vw, 6, 3, alpha(FAINT, 0.35f));
         rrect(vx, cy - 3, 6 + (vw - 6) * g_vol, 6, 3, VC[0]);
         float kx = vx + 3 + (vw - 6) * g_vol;
@@ -3833,6 +3940,7 @@ static void settings_load(void) {
         else if (sscanf(line, "orb=%d", &v) == 1) g_vmode = v != 0;                  /* older settings files */
         else if (sscanf(line, "view=%d", &v) == 1 && v >= 0 && v < NVIEW) g_vmode = v;
         else if (sscanf(line, "midi_hw=%d", &v) == 1) g_midi_hw = v != 0;
+        else if (!strncmp(line, "midi_dev=", 9)) { snprintf(g_set_dev, sizeof g_set_dev, "%s", line + 9); g_set_dev[strcspn(g_set_dev, "\r\n")] = 0; }
         else if (sscanf(line, "random=%d", &v) == 1) g_rand = v != 0;
         else if (sscanf(line, "repeat=%d", &v) == 1) { g_rpt = v == 1 || v == 2 ? v : 0; if (g_rpt) g_rand = 0; }
         else if (sscanf(line, "window_x=%d", &v) == 1) g_win_x = v;
@@ -3904,6 +4012,34 @@ static void ma_list_save(void) {
     }
     fclose(f);
 }
+/* ngplayer.conf: when the MIDI output was chosen in the Setup window and the file exists, its midi_output / midi_device lines follow (everything else stays as it is) */
+static void conf_write_midi(void) {
+    char path[1000]; FILE *f;
+    if (!ms_changed || !settings_path(path, sizeof path, 0)) return;
+    char *sl = strrchr(path, '/'); if (!sl) return;
+    snprintf(sl + 1, sizeof path - (size_t)(sl + 1 - path), "ngplayer.conf");
+    if (!(f = fopen(path, "r"))) return;                                   /* no file: the user does not use one, settings.ini is enough */
+    static char buf[16384]; size_t n = fread(buf, 1, sizeof buf - 1, f); fclose(f); buf[n] = 0;
+    static char out[16384 + 300]; out[0] = 0; int did_o = 0, did_d = 0;
+    const char *want_o = g_midi_hw ? "hardware" : "soundfont";
+    for (char *ln = buf; *ln; ) {
+        char *nl = strchr(ln, '\n'); size_t len = nl ? (size_t)(nl - ln) + 1 : strlen(ln);
+        char one[512]; snprintf(one, sizeof one, "%.*s", (int)(len < sizeof one - 1 ? len : sizeof one - 1), ln);
+        const char *k = one; while (*k == ' ' || *k == '\t') k++;
+        if (!strncasecmp(k, "midi_output", 11) && (k[11] == ' ' || k[11] == '=' || k[11] == '\t')) { char t[80]; snprintf(t, sizeof t, "midi_output = %s\n", want_o); strcat(out, t); did_o = 1; }
+        else if (!strncasecmp(k, "midi_device", 11) && (k[11] == ' ' || k[11] == '=' || k[11] == '\t')) {
+            if (g_midi_hw && g_set_dev[0]) { char t[160]; snprintf(t, sizeof t, "midi_device = %s\n", g_set_dev); strcat(out, t); } else strcat(out, one);
+            did_d = 1;
+        } else strcat(out, one);
+        ln += len;
+    }
+    size_t ol = strlen(out); if (ol && out[ol - 1] != '\n') strcat(out, "\n");
+    if (!did_o) { char t[80]; snprintf(t, sizeof t, "midi_output = %s\n", want_o); strcat(out, t); }
+    if (!did_d && g_midi_hw && g_set_dev[0]) { char t[160]; snprintf(t, sizeof t, "midi_device = %s\n", g_set_dev); strcat(out, t); }
+    if ((f = fopen(path, "w"))) { fputs(out, f); fclose(f); }
+    g_conf_midi = g_midi_hw ? 1 : 2; if (g_midi_hw && g_set_dev[0]) snprintf(g_conf_dev, sizeof g_conf_dev, "%s", g_set_dev);
+    ms_changed = 0;
+}
 static void settings_save(void) {
     char path[1000]; FILE *f;
     if (!settings_path(path, sizeof path, 1) || !(f = fopen(path, "w"))) return;
@@ -3916,7 +4052,9 @@ static void settings_save(void) {
         if ((px || py) && (px & 0xFFFF0000) != 0x2FFF0000 && (px & 0xFFFF0000) != 0x1FFF0000) { g_win_x = px; g_win_y = py; }      /* Wayland has no window position (SDL returns 0,0 or the "centered" flag): then keep the old value */
     }
     fprintf(f, "window_w=%d\nwindow_h=%d\nwindow_x=%d\nwindow_y=%d\nview=%d\nrandom=%d\nrepeat=%d\nmidi_hw=%d\n", g_win_w, g_win_h, g_win_x, g_win_y, g_vmode, g_rand ? 1 : 0, g_rpt, g_midi_hw);
+    if (g_set_dev[0]) fprintf(f, "midi_dev=%s\n", g_set_dev);
     fclose(f);
+    conf_write_midi();
 }
 #endif
 static void view_persist(void) {
@@ -4974,6 +5112,7 @@ static void iter(void) {
 #endif
             case SDL_KEYDOWN:
                 if (ma_open) { ma_key(&e.key); break; }
+                if (ms_open) { midi_setup_key(&e.key); break; }
 #if defined(__APPLE__) && TARGET_OS_TV
                 if (tv_ctx_open) {                                            /* the menu is open: Up / Down choose, Select acts, Menu closes */
                     switch (e.key.keysym.sym) {
@@ -5000,6 +5139,7 @@ static void iter(void) {
                 switch (e.key.keysym.sym) {
                 case SDLK_o: ma_show(1); break;
                 case SDLK_s: fav_toggle_entry(cur); break;     /* the song that plays: favorite on / off */
+                case SDLK_m: midi_setup_show(1); break;                                 /* the Setup window: MIDI output */
                 case SDLK_h: midi_toggle_output(); break;                              /* MIDI files: the SoundFont or the MIDI hardware */
                 case SDLK_v: view_step(1); break;
 #if !(defined(__APPLE__) && TARGET_OS_TV)
@@ -5166,6 +5306,7 @@ static void iter(void) {
             ctx_idx = -1; click = 0; lp_swallow = 1;
         }
         if (rclick && ctx_idx >= 0) ctx_idx = -1;
+        if (ms_open && click) { midi_setup_click(g_mobile ? mx : (float)clickx, g_mobile ? my : (float)clicky); click = 0; lp_swallow = 1; }      /* the Setup window takes the click (before the UI below can use it) */
         if (ma_open && click) {                              /* the Mod Archive dialog: a click or tap outside of it closes it (a phone has no Esc key) */
             float cmx = g_mobile ? mx : (float)clickx, cmy = g_mobile ? my : (float)clicky;
             float dw = view_w - 24 < 640 ? view_w - 24 : 640, dh = 168, dx = (view_w - dw) / 2, dy = (view_h - dh) / 2 - 20;
@@ -5200,6 +5341,8 @@ static void iter(void) {
         draw_ui((double)(now - t0) / freq);
         chip_top_flush();
         draw_ma_dialog((double)(now - t0) / freq);
+        { static int th = -1; if (th < 0) th = getenv("NGPLAYER_TEST_MIDISETUP") != NULL; if (th == 1) { th = 2; midi_setup_show(1); { const char *r = getenv("NGPLAYER_TEST_MIDISETUP"); if (r && (atoi(r) > 0 || !strcmp(r, "sf")) && ms_open) midi_apply(atoi(r)); } } }      /* test hook: the Setup window open from the start; a number chooses that line (1 = the first port), "sf" the SoundFont */
+        draw_midi_setup();
         draw_dice_big(view_w, view_h);
         draw_ctx_menu();
         set_additive(0);

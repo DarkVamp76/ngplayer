@@ -546,6 +546,23 @@ int midi_set_hardware(int on, const char *want) {
     (void)on; (void)want; return 0;
 #endif
 }
+int midi_output_ports(MidiOutPort *out, int max) {
+#if NG_HWMIDI
+    MidiPort *tmp = (MidiPort *)calloc((size_t)max, sizeof *tmp); if (!tmp) return 0;
+    int n = midi_hw_list(tmp, max);
+    for (int i = 0; i < n; i++) { memcpy(out[i].id, tmp[i].id, sizeof out[i].id); memcpy(out[i].client, tmp[i].client, sizeof out[i].client); memcpy(out[i].label, tmp[i].label, sizeof out[i].label); out[i].hw = tmp[i].hw; }
+    free(tmp); return n;
+#else
+    (void)out; (void)max; return 0;
+#endif
+}
+const char *midi_output_id(void) {
+#if NG_HWMIDI
+    static char id[16];
+    if (g_hw) { midi_hw_id(g_hw, id, sizeof id); return id; }
+#endif
+    return "";
+}
 int midi_hardware_on(void) {
 #if NG_HWMIDI
     return g_hw != NULL;
@@ -801,6 +818,8 @@ void midi_info(const Midi *m, MidiInfo *o) { (void)m; (void)o; }
 void midi_hint_mt32(Midi *m) { (void)m; }
 int midi_set_hardware(int on, const char *w) { (void)on; (void)w; return 0; }
 int midi_hardware_on(void) { return 0; }
+int midi_output_ports(MidiOutPort *out, int max) { (void)out; (void)max; return 0; }
+const char *midi_output_id(void) { return ""; }
 const char *midi_output_name(void) { return "SoundFont"; }
 int midi_activity(void) { return 0; }
 void midi_idle(Midi *m) { (void)m; }
