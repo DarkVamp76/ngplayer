@@ -44,6 +44,35 @@ static int find_dest(snd_seq_t *seq, const char *want, int *cl, int *pt, char *n
     return 0;
 }
 
+int midi_hw_list(MidiPort *out, int max) {
+    snd_seq_t *seq; int n = 0;
+    if (snd_seq_open(&seq, "default", SND_SEQ_OPEN_OUTPUT, SND_SEQ_NONBLOCK) < 0) return 0;
+    snd_seq_client_info_t *ci; snd_seq_port_info_t *pi;
+    snd_seq_client_info_alloca(&ci); snd_seq_port_info_alloca(&pi);
+    int self = snd_seq_client_id(seq);
+    snd_seq_client_info_set_client(ci, -1);
+    while (snd_seq_query_next_client(seq, ci) >= 0 && n < max) {
+        int c = snd_seq_client_info_get_client(ci);
+        const char *cname = snd_seq_client_info_get_name(ci);
+        if (c == 0 || c == self || strcasestr(cname, "Midi Through") || !strcmp(cname, "ngPlayer")) continue;
+        int kernel = snd_seq_client_info_get_type(ci) == SND_SEQ_KERNEL_CLIENT;
+        snd_seq_port_info_set_client(pi, c); snd_seq_port_info_set_port(pi, -1);
+        while (snd_seq_query_next_port(seq, pi) >= 0 && n < max) {
+            unsigned caps = snd_seq_port_info_get_capability(pi);
+            if ((caps & (SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE)) != (SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE)) continue;
+            if (caps & SND_SEQ_PORT_CAP_NO_EXPORT) continue;
+            int p = snd_seq_port_info_get_port(pi); const char *pname = snd_seq_port_info_get_name(pi);
+            MidiPort *o = &out[n++];
+            snprintf(o->id, sizeof o->id, "%d:%d", c, p); snprintf(o->client, sizeof o->client, "%s", cname);
+            if (!strcmp(cname, pname)) snprintf(o->label, sizeof o->label, "%s", cname); else snprintf(o->label, sizeof o->label, "%s - %s", cname, pname);
+            o->hw = kernel;
+        }
+    }
+    snd_seq_close(seq);
+    return n;
+}
+void midi_hw_id(const MidiHw *h, char *out, size_t cap) { snprintf(out, cap, "%d:%d", h ? h->dcl : 0, h ? h->dpt : 0); }
+
 MidiHw *midi_hw_open(const char *want) {
     snd_seq_t *seq;
     if (snd_seq_open(&seq, "default", SND_SEQ_OPEN_OUTPUT, SND_SEQ_NONBLOCK) < 0) return NULL;
