@@ -1988,6 +1988,7 @@ static float chips_width(float h) {                       /* Breite des Chipbere
     if (!g_song) return 0;
     return chips_width_k(chip_kind(), h);
 }
+static struct { gfx_tex *tex; float x, y, w, h, b; } c3_top;
 static int chip_swing;                                  /* set while the Info page draws its card: the swinging picture instead of the turning one */
 static void draw_chip_k(int k, float x, float y, float h, float beat) {
     float cw = chips_width_k(k, h), sc = 1.0f + 0.07f * beat;
@@ -1997,11 +1998,25 @@ static void draw_chip_k(int k, float x, float y, float h, float beat) {
         blob(gx, gy, (k == 0 ? cw * 0.30f : h * 0.55f) * (1.0f + 0.4f * beat), alpha(BEATC, 0.55f * beat));
         set_additive(0);
     }
-    if (k > 0) c3_px[chip_swing ? 1 : 0] = cw * sc * view_scale;           /* how large the card is shown, in pixels (the off-screen picture is made to fit) */
+    if (k > 0) c3_px[chip_swing ? 1 : 0] = cw * sc * view_scale * (chip_swing ? 1.0f : C3_OVER);           /* how large the card is shown, in pixels (the off-screen picture is made to fit) */
     float hh = h * sc;                                    /* leicht wachsen, um die Mitte */
     float xx = x - (cw * sc - cw) / 2, yy = y - (hh - h) / 2;
     if (k == 0) chip_dip(xx, yy + hh * 0.25f, hh * 0.5f, beat);            /* the chip is half as high as the slot: centred in it */
-    else { float b = 1.0f + 0.30f * beat; tex_quad(chip_swing ? c3_texture_swing(k - 1) : c3_texture(k - 1), xx, yy + hh * 0.57f - hh * 0.56f, cw * sc, hh * 1.12f, C(b, b, b, 1)); }
+    else {
+        float b = 1.0f + 0.30f * beat, qx = xx, qy = yy + hh * 0.57f - hh * 0.56f, qw = cw * sc, qh = hh * 1.12f;
+        if (chip_swing) tex_quad(c3_texture_swing(k - 1), qx, qy, qw, qh, C(b, b, b, 1));
+        else {                                            /* the header card: a larger picture around the same card, drawn later on top of everything (chip_top_flush) */
+            c3_top.tex = c3_texture(k - 1); c3_top.b = b;
+            c3_top.x = qx - qw * (C3_OVER - 1) / 2; c3_top.y = qy - qh * (C3_OVER - 1) / 2; c3_top.w = qw * C3_OVER; c3_top.h = qh * C3_OVER;
+        }
+    }
+}
+static void chip_top_flush(void) {                       /* the turning card of the header, the topmost layer of the frame */
+    if (!c3_top.tex) return;
+    flush();
+    tex_quad(c3_top.tex, c3_top.x, c3_top.y, c3_top.w, c3_top.h, C(c3_top.b, c3_top.b, c3_top.b, 1));
+    flush();
+    c3_top.tex = NULL;
 }
 static void draw_chips(float x, float y, float h) {
     if (!g_song) return;
@@ -5183,6 +5198,7 @@ static void iter(void) {
         gfx_set_texture(fonttex);
         ma_poll();
         draw_ui((double)(now - t0) / freq);
+        chip_top_flush();
         draw_ma_dialog((double)(now - t0) / freq);
         draw_dice_big(view_w, view_h);
         draw_ctx_menu();
