@@ -33,6 +33,7 @@ static const C3Model C3M[C3_N] = {
 #define MT_LCD_Y0 0.3771f
 #define MT_LCD_Y1 0.6441f
 #define C3_BOX 0.80f                                        /* box aspect = model aspect * this: head room for the edge-on view */
+#define C3_OVER 1.4f                                       /* the header card is rendered into a picture this much larger than its box (the card keeps its size): it never meets the edge of the picture and may reach over the border of the header */
 static float c3_box_aspect(int mi) { return C3M[mi].aspect * C3_BOX; }
 
 typedef struct { float x, y, z, u, v; unsigned char r, g, b, a; } C3V;
@@ -139,7 +140,7 @@ static void c3_render(int mi, float ang, gfx_tex *target, int fw, int fh) {
     C3Gl *g = &c3gl[mi]; const C3Model *m = &C3M[mi];
     c3_knob(mi);
     float mvp[16], mv[16];
-    c3_matrices(ang, m->tilt > 0 ? m->tilt : 0.17f, m->fit > 0 ? m->fit : 0.95f, (float)g->w / (float)g->h, mvp, mv);
+    c3_matrices(ang, m->tilt > 0 ? m->tilt : 0.17f, (m->fit > 0 ? m->fit : 0.95f) / (target == g->color ? C3_OVER : 1.0f), (float)g->w / (float)g->h, mvp, mv);
     gfx_card_render(target, mvp, mv, g->mesh[0], g->mesh[1], g->lcd ? g->lcd : g->tex, g->mesh[2], g->btex);       /* the MT-32 module: the front with the title in its display (module_lcd_update) */
 }
 /* once per frame, before the 2D pass: advance the turn and draw the card into its texture (only while a card is shown) */
