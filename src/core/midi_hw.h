@@ -1,14 +1,25 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* MIDI output to real hardware (a Roland MT-32, a Sound Canvas, any synth on a MIDI interface) through the ALSA sequencer. Linux only (NG_HWMIDI). */
+/* MIDI output to real hardware (a Roland MT-32, a Sound Canvas, any synth on a MIDI interface) through the ALSA sequencer (Linux), WinMM (Windows) or CoreMIDI (macOS): NG_HWMIDI. */
 #pragma once
 #include <stddef.h>
 
 #if defined(__linux__) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(NG_NO_HWMIDI)
 #define NG_HWMIDI 1
+#define NG_HWMIDI_ALSA 1                                 /* Linux: the ALSA sequencer (its queue keeps the time) */
+#elif defined(_WIN32) && !defined(NG_NO_HWMIDI)
+#define NG_HWMIDI 1
+#define NG_HWMIDI_WIN 1                                  /* Windows: WinMM (midiOut), the time is kept by a thread of our own */
+#elif defined(__APPLE__) && !defined(NG_NO_HWMIDI)
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#define NG_HWMIDI 1
+#define NG_HWMIDI_MAC 1                                  /* macOS: CoreMIDI, the time is kept by a thread of our own */
 #else
 #define NG_HWMIDI 0
 #endif
-
+#else
+#define NG_HWMIDI 0
+#endif
 typedef struct MidiHw MidiHw;
 
 typedef struct { char id[16]; char client[64]; char label[112]; int hw; } MidiPort;   /* id "client:port", client name, "client - port" for the list, hw: a kernel (real hardware) port */

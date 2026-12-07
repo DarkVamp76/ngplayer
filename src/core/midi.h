@@ -47,7 +47,7 @@ int   midi_chan_volume(const Midi *m, int ch);                       /* CC 7 */
 int   midi_chan_pan(const Midi *m, int ch);                          /* CC 10: 0..127 */
 int   midi_chan_notes(const Midi *m, int ch);                        /* notes in the file on this channel (0 = unused channel) */
 void  midi_set_mute(Midi *m, unsigned mask);
-/* the output: the SoundFont (default) or real MIDI hardware through ALSA (Linux; NG_HWMIDI). Switch with the audio device locked. */
+/* the output: the SoundFont (default) or real MIDI hardware through ALSA (Linux), WinMM (Windows) or CoreMIDI (macOS) - NG_HWMIDI. Switch with the audio device locked. */
 int   midi_set_hardware(int on, const char *want);                   /* on: connect to the hardware port `want` (NULL: the first one); returns 1 when the hardware is the output now */
 int   midi_hardware_on(void);
 typedef struct { char id[16]; char client[64]; char label[112]; int hw; } MidiOutPort;   /* one output port of the system (same layout as MidiPort of midi_hw.h) */
