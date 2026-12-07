@@ -3303,7 +3303,10 @@ static void draw_ui(double t) {
     draw_logo(ax + haw + M + 18, hy + 19, 56);
     text(ax + haw + M + 88, hy + 22, 28, TXT, "ngPlayer");
     text(ax + haw + M + 89, hy + 56, 12, DIM, TAGLINE);
-    text_right(ax + haw + M + bw - 12, hy + hh - 20, 10, alpha(FAINT, 0.9f), NGPLAYER_VERSION);      /* the internal version, small at the bottom right of the logo box */
+    {   /* the internal version, small at the bottom right of the logo box: only in builds from the repository (v2.8.0-12-g699e5af, -dirty); a release shows just the seal */
+        static int dev = -1; if (dev < 0) dev = strstr(NGPLAYER_VERSION, "-g") || strstr(NGPLAYER_VERSION, "dirty") || !strcmp(NGPLAYER_VERSION, "dev");
+        if (dev) text_right(ax + haw + M + bw - 12, hy + hh - 20, 10, alpha(FAINT, 0.9f), NGPLAYER_VERSION);
+    }
 #ifdef __APPLE__
     draw_apple_corner(ax + haw + M + bw - 24, hy + 26, 20);
 #else
