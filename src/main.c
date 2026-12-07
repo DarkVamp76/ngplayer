@@ -1653,7 +1653,7 @@ static void draw_logo(float x, float y, float s) {
         rrect(x + LG_BAR[i][0] * k, y + LG_BAR[i][1] * k, 14 * k, LG_BAR[i][2] * k, 5 * k, (i & 1) ? pk : cy);
     rrect(x + 26 * k, y + 140 * k, 124 * k, 3 * k, 1.5f * k, alpha(cy, 0.35f));
 }
-#define TAGLINE "Ultimate Tracker Music Player"      /* the same line in every version (Linux, Web, iOS, macOS) */
+#define TAGLINE "Ultimate Tracker Player"      /* the same line in every version (Linux, Web, iOS, macOS) */
 #ifdef __APPLE__
 /* Apple versions: no wax seal with the version number. On iOS its place (top right corner of the card) takes the AirPlay button: a native view
  * (AVRoutePickerView, see ios_glue.m) put over the window; here only the round background is drawn and the place is remembered for the frame. */
