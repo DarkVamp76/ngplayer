@@ -150,6 +150,7 @@ void midi_hw_panic(MidiHw *h) {
 #ifdef NG_HWMIDI_WIN
 #include <windows.h>
 #include <mmsystem.h>
+#include <math.h>
 #else
 #include <pthread.h>
 #include <time.h>
@@ -168,6 +169,7 @@ struct MidiHw {
 #ifdef NG_HWMIDI_WIN
     HMIDIOUT out; CRITICAL_SECTION lock; HANDLE wake, thr;
     struct { MIDIHDR h; } sx[16];                        /* SysEx buffers in flight (WinMM keeps them until the device has sent them) */
+    int stream; HMIDISTRM strm; double t0; DWORD lasttick; CRITICAL_SECTION slock; MIDIHDR *fl[256];   /* stream mode (NGPLAYER_MIDI_STREAM): midiStreamOut with time-stamped events */
 #else
     MIDIClientRef cli; MIDIPortRef port; MIDIEndpointRef dst;
     pthread_mutex_t lock; pthread_cond_t cv; pthread_t thr;
@@ -188,12 +190,12 @@ static double hw_now(void) {
     return (double)mach_absolute_time() * (double)tb.numer / (double)tb.denom * 1e-9;
 #endif
 }
+#define HW_LEAD 0.015                                                                /* hand a message to the driver this long before its time: it sends it exactly then (CoreMIDI, WinMM stream) */
 #ifndef NG_HWMIDI_WIN
 static MIDITimeStamp hw_host_ticks(double t) {                                      /* seconds of hw_now() -> CoreMIDI host time */
     static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
     return t <= 0 ? 0 : (MIDITimeStamp)(t * 1e9 * (double)tb.denom / (double)tb.numer);
 }
-#define HW_LEAD 0.015                                                                /* hand a message to CoreMIDI this long before its time: the driver sends it exactly then */
 #endif
 static void hw_lock(MidiHw *h) {
 #ifdef NG_HWMIDI_WIN
@@ -217,9 +219,69 @@ static void hw_wake(MidiHw *h) {
 #endif
 }
 
+#ifdef NG_HWMIDI_WIN
+static int g_stream;
+void midi_hw_stream_set(int on) { g_stream = on != 0; }
+int midi_hw_stream_get(void) { return g_stream; }
+/* ---- Windows stream mode: every message is a one-event stream buffer whose delta time is counted from the one before; the stream clock runs at 10000 ticks a second.
+ * The clock of the stream is followed through midiStreamPosition, so the two clocks do not drift apart. ---- */
+#ifndef MEVT_LONGMSG
+#define MEVT_LONGMSG 0x80
+#endif
+#define ST_RATE 10000.0
+static void strm_reap(MidiHw *h, int force) {
+    for (int i = 0; i < 256; i++) {
+        MIDIHDR *hd = h->fl[i];
+        if (hd && ((hd->dwFlags & MHDR_DONE) || force)) { midiOutUnprepareHeader((HMIDIOUT)h->strm, hd, sizeof *hd); free(hd->lpData); free(hd); h->fl[i] = NULL; }
+    }
+}
+static void strm_sync(MidiHw *h) {                                                  /* where is the stream clock now? (after a start / restart) */
+    MMTIME mt; memset(&mt, 0, sizeof mt); mt.wType = TIME_TICKS;
+    DWORD p = 0; if (midiStreamPosition(h->strm, &mt, sizeof mt) == MMSYSERR_NOERROR && mt.wType == TIME_TICKS) p = mt.u.ticks;
+    h->t0 = hw_now() - (double)p / ST_RATE; h->lasttick = p;
+}
+static int strm_open(MidiHw *h, UINT dev) {
+    if (midiStreamOpen(&h->strm, &dev, 1, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) return 0;
+    MIDIPROPTIMEDIV td = { sizeof td, (DWORD)ST_RATE }; MIDIPROPTEMPO tp = { sizeof tp, 1000000 };      /* 10000 ticks per quarter at 1 s per quarter */
+    if (midiStreamProperty(h->strm, (LPBYTE)&td, MIDIPROP_SET | MIDIPROP_TIMEDIV) != MMSYSERR_NOERROR ||
+        midiStreamProperty(h->strm, (LPBYTE)&tp, MIDIPROP_SET | MIDIPROP_TEMPO) != MMSYSERR_NOERROR ||
+        midiStreamRestart(h->strm) != MMSYSERR_NOERROR) { midiStreamClose(h->strm); return 0; }
+    InitializeCriticalSection(&h->slock); strm_sync(h); return 1;
+}
+static void strm_out(MidiHw *h, const unsigned char *m, int len, double at) {
+    EnterCriticalSection(&h->slock);
+    MMTIME mt; memset(&mt, 0, sizeof mt); mt.wType = TIME_TICKS;
+    if (midiStreamPosition(h->strm, &mt, sizeof mt) == MMSYSERR_NOERROR && mt.wType == TIME_TICKS) {   /* follow the stream clock */
+        double d = (hw_now() - (double)mt.u.ticks / ST_RATE) - h->t0;
+        if (fabs(d) < 0.05) h->t0 += d * 0.1; else h->t0 += d;
+    }
+    double rel = at - h->t0; DWORD tick = rel > 0 ? (DWORD)(rel * ST_RATE) : 0, delta = 0;
+    if (tick > h->lasttick) { delta = tick - h->lasttick; h->lasttick = tick; }                           /* late: no delay */
+    int shortmsg = len <= 3 && m[0] != 0xF0; DWORD bytes = shortmsg ? 12 : 12 + (((DWORD)len + 3) & ~3u);
+    int k = -1;
+    for (int tries = 0; tries < 2000 && k < 0; tries++) {
+        strm_reap(h, 0);
+        for (int i = 0; i < 256; i++) if (!h->fl[i]) { k = i; break; }
+        if (k < 0) Sleep(1);
+    }
+    if (k < 0) { LeaveCriticalSection(&h->slock); return; }
+    MIDIHDR *hd = (MIDIHDR *)calloc(1, sizeof *hd); DWORD *w = (DWORD *)calloc(1, bytes);
+    if (!hd || !w) { free(hd); free(w); LeaveCriticalSection(&h->slock); return; }
+    w[0] = delta; w[1] = 0;
+    if (shortmsg) w[2] = m[0] | (len > 1 ? (DWORD)m[1] << 8 : 0) | (len > 2 ? (DWORD)m[2] << 16 : 0);
+    else { w[2] = ((DWORD)MEVT_LONGMSG << 24) | (DWORD)len; memcpy(&w[3], m, (size_t)len); }
+    hd->lpData = (LPSTR)w; hd->dwBufferLength = hd->dwBytesRecorded = bytes;
+    if (midiOutPrepareHeader((HMIDIOUT)h->strm, hd, sizeof *hd) != MMSYSERR_NOERROR) { free(w); free(hd); LeaveCriticalSection(&h->slock); return; }
+    if (midiStreamOut(h->strm, hd, sizeof *hd) != MMSYSERR_NOERROR) { midiOutUnprepareHeader((HMIDIOUT)h->strm, hd, sizeof *hd); free(w); free(hd); }
+    else h->fl[k] = hd;
+    LeaveCriticalSection(&h->slock);
+}
+#endif
+
 /* ---- the device: one message, now ---- */
 static void hw_out(MidiHw *h, const unsigned char *m, int len, double at) {
 #ifdef NG_HWMIDI_WIN
+    if (h->stream) { strm_out(h, m, len, at); return; }
     if (len <= 3 && m[0] != 0xF0) {
         DWORD v = m[0] | (len > 1 ? (DWORD)m[1] << 8 : 0) | (len > 2 ? (DWORD)m[2] << 16 : 0);
         midiOutShortMsg(h->out, v);
@@ -258,7 +320,8 @@ static void *hw_thread(void *arg) {
             if (h->nq == 0) break;
             double dt = h->q[0].t - hw_now();
 #ifdef NG_HWMIDI_WIN
-            if (dt <= 0.0003) break;
+            if (!h->stream) { if (dt <= 0.0003) break; }
+            else { if (dt <= HW_LEAD) break; dt -= HW_LEAD; }
 #else
             if (dt <= HW_LEAD) break;                                               /* CoreMIDI schedules it by its time stamp */
             dt -= HW_LEAD;
@@ -337,7 +400,8 @@ MidiHw *midi_hw_open(const char *want) {
     MidiHw *h = (MidiHw *)calloc(1, sizeof *h); if (!h) return NULL;
     snprintf(h->name, sizeof h->name, "%s", ports[pick].client); snprintf(h->id, sizeof h->id, "%s", ports[pick].id);
 #ifdef NG_HWMIDI_WIN
-    if (midiOutOpen(&h->out, (UINT)atoi(ports[pick].id), 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) { free(h); return NULL; }
+    if (g_stream || getenv("NGPLAYER_MIDI_STREAM")) h->stream = strm_open(h, (UINT)atoi(ports[pick].id));      /* experimental: time-stamped midiStream, else the plain midiOut below */
+    if (!h->stream && midiOutOpen(&h->out, (UINT)atoi(ports[pick].id), 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) { free(h); return NULL; }
     InitializeCriticalSection(&h->lock); h->wake = CreateEvent(NULL, FALSE, FALSE, NULL);
     timeBeginPeriod(1);                                                            /* 1 ms timer: the sleeps of the thread are exact enough */
     h->thr = CreateThread(NULL, 0, hw_thread_win, h, 0, NULL);
@@ -380,6 +444,9 @@ int midi_hw_activity(const MidiHw *h, double window) {
 void midi_hw_drop(MidiHw *h) {
     if (!h) return;
     hw_lock(h); for (int i = 0; i < h->nq; i++) free(h->q[i].p); h->nq = 0; hw_unlock(h);
+#ifdef NG_HWMIDI_WIN
+    if (h->stream) { EnterCriticalSection(&h->slock); midiStreamStop(h->strm); strm_reap(h, 0); midiStreamRestart(h->strm); strm_sync(h); LeaveCriticalSection(&h->slock); }   /* what the stream holds goes too */
+#endif
 #ifdef NG_HWMIDI_MAC
     MIDIFlushOutput(h->dst);                                                         /* what CoreMIDI already holds goes too */
 #endif
@@ -397,6 +464,12 @@ void midi_hw_close(MidiHw *h) {
     h->quit = 1; hw_wake(h);
 #ifdef NG_HWMIDI_WIN
     WaitForSingleObject(h->thr, 2000); CloseHandle(h->thr); CloseHandle(h->wake);
+    if (h->stream) {
+        Sleep(60);                                                                  /* let the stream play the panic */
+        midiStreamStop(h->strm);
+        for (int w = 0; w < 100; w++) { int open = 0; for (int i = 0; i < 256; i++) if (h->fl[i] && !(h->fl[i]->dwFlags & MHDR_DONE)) open = 1; if (!open) break; Sleep(5); }
+        strm_reap(h, 1); midiStreamClose(h->strm); timeEndPeriod(1); DeleteCriticalSection(&h->slock); DeleteCriticalSection(&h->lock); free(h->q); free(h); return;
+    }
     for (int i = 0; i < 16; i++) { MIDIHDR *hd = &h->sx[i].h; if (hd->lpData) { for (int w = 0; w < 100 && !(hd->dwFlags & MHDR_DONE); w++) Sleep(5); midiOutUnprepareHeader(h->out, hd, sizeof *hd); free(hd->lpData); } }
     midiOutReset(h->out); midiOutClose(h->out); timeEndPeriod(1); DeleteCriticalSection(&h->lock);
 #else
