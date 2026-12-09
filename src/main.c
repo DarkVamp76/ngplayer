@@ -69,6 +69,10 @@ static const col WARN = { 1.0f, 0.45f, 0.35f, 1 };
 static int g_rate = 44100;
 static int g_surr_off;                 /* Apple TV: the user switched the automatic surround off (kept in settings.ini) */
 static SDL_AudioDeviceID g_dev;
+#ifdef _WIN32
+static int g_wsurr = -1;               /* Windows surround: -1 = automatic (the output device has 6 or 8 channels), 0 = stereo, 1 = 7.1 (Windows downmixes or virtualizes it); key U, kept in settings.ini */
+static volatile int g_wout = 2;        /* the channel count the audio device was opened with: 2, 6 (5.1) or 8 (7.1); the voices of a module go to their own speakers */
+#endif
 static Song *g_song;
 static int g_paused, g_ended;
 static float g_vol = 0.8f;
@@ -120,23 +124,54 @@ static volatile int g_hold; static Uint32 g_hold_t;
 #endif
 
 extern volatile int xxm_stem_n, xxm_stem_rest;                      /* xm_replay.c: the 3D test */
+#ifdef _WIN32
+#define XXM_STEMN 16384
+extern float xxm_stem_ring[12][XXM_STEMN]; extern volatile unsigned xxm_stem_w; void xxm_stem_reset(void);
+#endif
 static void audio_cb(void *ud, Uint8 *stream, int len) {
     (void)ud;
     int16_t *o = (int16_t *)stream;
-    int n = len / 4;
+#ifdef _WIN32
+    const int nc = g_wout;                                     /* 2, 6 or 8 output channels */
+    int16_t st[64];                                            /* the stereo mix of one chunk when the output has more channels */
+#else
+    const int nc = 2;
+#endif
+    int n = len / (2 * nc);
     if (!g_song || g_paused || g_ended || g_hold) { if (g_song) song_midi_idle(g_song); memset(stream, 0, (size_t)len); g_resync = 1; return; }
     if (xxm_stem_n) song_stem_attach(g_song);                 /* the 3D test: this is the instance that is heard */
     int done = 0, hwmute = (song_is_midi(g_song) && midi_hardware_on()) || song_stem_active(g_song);          /* (surround: the stereo mix feeds the pictures only) */
     while (done < n) {
         int k = n - done < 32 ? n - done : 32;
-        int got = song_render(g_song, o + done * 2, k);
+#ifdef _WIN32
+        int16_t *dst = nc > 2 ? st : o + done * 2;
+#else
+        int16_t *dst = o + done * 2;
+#endif
+        int got = song_render(g_song, dst, k);
         if (got < 0) got = 0;
+#ifdef _WIN32
+        unsigned stem_base = __atomic_load_n(&xxm_stem_w, __ATOMIC_ACQUIRE) - (unsigned)(got > 0 ? got : 0);   /* the voices of these frames were just written to the rings */
+        int stem_on = nc > 2 && song_stem_active(g_song);
+#endif
         for (int i = 0; i < got; i++) {
-            int16_t *p = o + (done + i) * 2;
+            int16_t *p = dst + i * 2;
             float l = p[0] * g_vol, r = p[1] * g_vol;
             p[0] = (int16_t)l; p[1] = (int16_t)r;
             float fl = l / 32768.0f, fr = r / 32768.0f;       /* (the picture gets the mix) */
             if (hwmute) p[0] = p[1] = 0;                         /* MIDI hardware: the SoundFont synth runs for the pictures only, the sound comes from the device */
+#ifdef _WIN32
+            if (nc > 2) {                                        /* surround: every voice to its own speaker (SDL order FL FR FC LFE BL BR SL SR) */
+                static const int m4[4] = { 0, 1, 4, 5 }, m5[5] = { 0, 2, 1, 4, 5 }, m7[7] = { 0, 2, 1, 4, 5, 6, 7 };
+                int nsn = xxm_stem_n; const int *sm = nsn == 4 ? m4 : nsn == 5 ? m5 : m7; if (nsn > 7) nsn = 7;
+                int16_t *q = o + (size_t)(done + i) * (size_t)nc;
+                for (int c = 0; c < nc; c++) q[c] = 0;
+                if (nsn && stem_on) {
+                    unsigned ri = (stem_base + (unsigned)i) & (XXM_STEMN - 1);
+                    for (int j = 0; j < nsn; j++) { float v = xxm_stem_ring[j][ri] * g_vol; if (v > 1.0f) v = 1.0f; if (v < -1.0f) v = -1.0f; if (sm[j] < nc) q[sm[j]] = (int16_t)(v * 32767.0f); }
+                } else { q[0] = p[0]; q[1] = p[1]; }
+            }
+#endif
             ringL[ringpos % RING] = fl; ringR[ringpos % RING] = fr;
 #if defined(__APPLE__) && TARGET_OS_IPHONE
             dringL[ringpos % DRING] = fl; dringR[ringpos % DRING] = fr;
@@ -156,7 +191,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
         g_rendered += (unsigned long long)got;
         g_frames += (unsigned)got;
         done += got;
-        if (got < k) { memset(o + done * 2, 0, (size_t)(n - done) * 4); g_ended = 1; break; }
+        if (got < k) { memset(o + (size_t)done * nc, 0, (size_t)(n - done) * (size_t)nc * 2); g_ended = 1; break; }
     }
     g_cb_rendered = g_rendered;
     g_cb_time = SDL_GetPerformanceCounter();
@@ -608,6 +643,50 @@ static Uint32 lp_t;
 static int sw_idx = -1; static float sw_off, sw_tgt;       /* swipe actions of a list row (touch): the entry and how far its row is shifted (< 0 left, > 0 right) */
 static int ctx_idx = -1, ctx_favk = -1; static float ctx_x, ctx_y;      /* ctx_favk: the menu of an entry of the FAV tab (Share, Remove favorite) */        /* context menu ("Share") of a Mod Archive entry in the list */
 static float toast_t; static char toast_txt[48];
+#ifdef _WIN32
+static void settings_save(void);
+/* ---- Windows surround: the audio device is opened with 6 or 8 channels, the voices of the module go to their own speakers (Windows Sonic / Dolby Atmos for Headphones, or a real 5.1 / 7.1 setup) --- */
+static int win_out_want(void) {
+    if (g_wsurr == 0) return 2;
+    if (g_wsurr == 1) return 8;
+    SDL_AudioSpec ds; char *nm = NULL; int ch = 2; SDL_zero(ds);
+    if (SDL_GetDefaultAudioInfo(&nm, &ds, 0) == 0) ch = ds.channels;
+    if (nm) SDL_free(nm);
+    fprintf(stderr, "Audio: the default output device has %d channels\n", ch);
+    return ch >= 8 ? 8 : ch >= 6 ? 6 : 2;
+}
+static void win_audio_open(void) {
+    if (g_dev) { SDL_CloseAudioDevice(g_dev); g_dev = 0; }
+    int wc = win_out_want();
+    for (;;) {
+        SDL_AudioSpec want, have; SDL_zero(want); SDL_zero(have);
+        want.freq = g_rate; want.format = AUDIO_S16SYS; want.channels = (Uint8)wc; want.samples = AUDIO_SAMPLES; want.callback = audio_cb;
+        g_wout = wc;
+        g_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+        if (g_dev && have.channels == wc) { g_rate = have.freq; SDL_PauseAudioDevice(g_dev, 0); fprintf(stderr, "Audio: %d channels\n", wc); return; }
+        if (g_dev) { SDL_CloseAudioDevice(g_dev); g_dev = 0; }
+        if (wc <= 2) { g_wout = 2; return; }
+        wc = 2;                                                   /* the multichannel output did not open: stereo as before */
+    }
+}
+static void win_surr_sync(void) {                                /* every frame: which voices the engines hand out for the song that plays (0 = none: stereo mix) */
+    int want = 0;
+    if (g_wout > 2 && g_song) {
+        const char *f = song_format(g_song);
+        static const char *const ok[] = { "XM", "DBM", "MDL", "IT", "OKT", "DTM", "S3M", "STM", "669", "ULT", "PTM", "MTM", "FAR", "PSM", "AMF", "DSM", "MED", "SFX" };
+        if (!strcmp(f, "MOD")) want = 4;
+        else for (unsigned k = 0; k < sizeof ok / sizeof *ok; k++) if (!strcmp(f, ok[k])) want = g_wout >= 8 ? 7 : 5;
+    }
+    if (want != xxm_stem_n) { xxm_stem_reset(); xxm_stem_n = want; }
+}
+static void win_surr_toggle(void) {                              /* key U: stereo <-> surround (7.1 or the device's own 5.1) */
+    g_wsurr = g_wout > 2 ? 0 : 1;
+    win_audio_open();
+    if (g_wout <= 2) { snprintf(toast_txt, sizeof toast_txt, g_wsurr ? "Surround: no multichannel output" : "Stereo"); }
+    else snprintf(toast_txt, sizeof toast_txt, "Surround: %d channels", g_wout);
+    toast_t = 2.2f; settings_save();
+}
+#endif
 /* ---- Favorites: Mod Archive modules (id + title), the FAV tab of the list. favorites.txt next to settings.ini ("id<TAB>title" per line), in the browser localStorage ---- */
 typedef struct { int id; char title[96]; char path[512]; } fav_t;      /* id > 0: a Mod Archive module; id == 0: a file on the disk (path; gone = removed from the favorites) */
 #define FAV_MAX 512
@@ -4033,6 +4112,9 @@ static void settings_load(void) {
         else if (sscanf(line, "view=%d", &v) == 1 && v >= 0 && v < NVIEW) g_vmode = v;
         else if (sscanf(line, "midi_hw=%d", &v) == 1) g_midi_hw = v != 0;
         else if (sscanf(line, "surround_off=%d", &v) == 1) g_surr_off = v != 0;
+#ifdef _WIN32
+        else if (sscanf(line, "surround_win=%d", &v) == 1 && (v == 0 || v == 1)) g_wsurr = v;
+#endif
 #ifdef NG_HWMIDI_WIN
         else if (sscanf(line, "midi_stream=%d", &v) == 1) midi_hw_stream_set(v);
 #endif
@@ -4150,6 +4232,9 @@ static void settings_save(void) {
     fprintf(f, "window_w=%d\nwindow_h=%d\nwindow_x=%d\nwindow_y=%d\nview=%d\nrandom=%d\nrepeat=%d\nmidi_hw=%d\n", g_win_w, g_win_h, g_win_x, g_win_y, g_vmode, g_rand ? 1 : 0, g_rpt, g_midi_hw);
     if (g_set_dev[0]) fprintf(f, "midi_dev=%s\n", g_set_dev);
     if (g_surr_off) fprintf(f, "surround_off=1\n");
+#ifdef _WIN32
+    if (g_wsurr >= 0) fprintf(f, "surround_win=%d\n", g_wsurr);
+#endif
 #ifdef NG_HWMIDI_WIN
     fprintf(f, "midi_stream=%d\n", midi_hw_stream_get() ? 1 : 0);
 #endif
@@ -5168,6 +5253,9 @@ static void iter(void) {
         if (getenv("NGPLAYER_TEST_TVCTX")) { static int o; if (!o && SDL_GetTicks() > 3000) { o = 1; if (getenv("NGPLAYER_TEST_TVFAV")) { tv_fav_mode = 1; if (!g_nfav) { g_fav[0].id = 192184; snprintf(g_fav[0].title, 96, "Unknown World"); g_fav[1].id = 160140; snprintf(g_fav[1].title, 96, "UnreaL ][ / PM"); g_nfav = 2; } } tv_ctx_show(); } }      /* test hook: the menu (and the favorites list) */
     }
 #endif      /* test hook: the Mod Archive tab of the list */
+#ifdef _WIN32
+    win_surr_sync();
+#endif
 #ifndef __EMSCRIPTEN__
     ipc_poll();
 #endif
@@ -5245,6 +5333,9 @@ static void iter(void) {
                 case SDLK_o: ma_show(1); break;
                 case SDLK_s: fav_toggle_entry(cur); break;     /* the song that plays: favorite on / off */
                 case SDLK_m: midi_setup_show(1); break;                                 /* the Setup window: MIDI output */
+#ifdef _WIN32
+                case SDLK_u: win_surr_toggle(); break;                                 /* surround: the voices of the module on their own speakers */
+#endif
                 case SDLK_h: midi_toggle_output(); break;                              /* MIDI files: the SoundFont or the MIDI hardware */
                 case SDLK_v: view_step(1); break;
 #if !(defined(__APPLE__) && TARGET_OS_TV)
@@ -5562,6 +5653,9 @@ int main(int argc, char **argv) {
     gfx_window_attrs();
 #ifndef __EMSCRIPTEN__
     if (!shot) { settings_load(); ma_list_load(); }
+#ifdef _WIN32
+    if (win_out_want() != g_wout) win_audio_open();               /* the saved choice (key U) differs from what was opened before the settings were read */
+#endif
     fav_load();
     if (!shot) conf_load();
     if (g_conf_midi) g_midi_hw = g_conf_midi == 1;                 /* ngplayer.conf before settings.ini */
@@ -5626,12 +5720,20 @@ int main(int argc, char **argv) {
     SDL_AudioSpec want, have;
     SDL_zero(want);
     want.freq = g_rate; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = AUDIO_SAMPLES; want.callback = audio_cb;
+#ifdef _WIN32
+    win_audio_open(); have.freq = g_rate;
+#else
     g_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+#endif
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     ios_audio_longform();                                      /* after SDL has set its audio session: long-form playback, so that AirPlay 2 targets (HomePod) are offered */
 #endif
     if (!g_dev) fprintf(stderr, "Audio: %s (weiter ohne Ton)\n", SDL_GetError());
+#ifdef _WIN32
+    else { }
+#else
     else { g_rate = have.freq; SDL_PauseAudioDevice(g_dev, 0); }
+#endif
 
 #ifdef __EMSCRIPTEN__
     ma_list_load_web();                 /* Mod Archive list of the last visit (entries without file: fetched when played) */
