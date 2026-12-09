@@ -10,9 +10,13 @@
 #include <vector>
 
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Devices.Enumeration.h>
 #include <winrt/Windows.Devices.Midi2.h>
+#include <winrt/Windows.Devices.Midi2.Enumeration.h>
 
 using namespace winrt::Windows::Devices::Midi2;
+using namespace winrt::Windows::Devices::Midi2::Enumeration;
 
 extern "C" {
 
