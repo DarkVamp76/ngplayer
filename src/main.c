@@ -2468,8 +2468,11 @@ static void tv_dice(void) {                 /* Apple TV, Select: always draw a n
 static int settings_path(char *out, size_t n, int mkdir_p);
 static void ma_start_id(int id);
 static int tv_fav_mode, tv_fav_sel;                       /* 1 = the left list shows the favorites; the selected row there */
-static int tv_ctx_open, tv_ctx_sel, tv_ctx_n, tv_ctx_it[6]; static Uint32 tv_ctx_t;
-enum { TVC_FAVADD = 1, TVC_FAVDEL, TVC_SHOWFAV, TVC_SHOWLIST, TVC_REMOVE, TVC_CANCEL };
+static int tv_ctx_open, tv_ctx_sel, tv_ctx_n, tv_ctx_it[8]; static Uint32 tv_ctx_t;
+enum { TVC_FAVADD = 1, TVC_FAVDEL, TVC_SHOWFAV, TVC_SHOWLIST, TVC_REMOVE, TVC_CANCEL, TVC_SURR51, TVC_SURR71 };
+int ios_surround_state(char *out, int cap);                       /* ios_glue.m: the surround test (5.1 / 7.1 tone per channel) */
+void ios_surround_test(int ch);
+static int tv_surr_on, tv_surr_dev_paused;                         /* the test text is on screen; the SDL audio device is paused while it plays */
 static void tv_toast(const char *t) { snprintf(toast_txt, sizeof toast_txt, "%s", t); toast_t = 1.8f; }
 static void tv_fav_play(void) {                                     /* Select (short) in the favorites list: load the selected one (a module that is loaded already just plays) */
     if (tv_fav_sel < 0 || tv_fav_sel >= g_nfav) return;
@@ -2484,6 +2487,7 @@ static void tv_ctx_show(void) {                                      /* build th
     if (tv_fav_mode && g_nfav > 0) tv_ctx_it[tv_ctx_n++] = TVC_FAVDEL;
     tv_ctx_it[tv_ctx_n++] = tv_fav_mode ? TVC_SHOWLIST : TVC_SHOWFAV;
     if (!tv_fav_mode && cur >= 0) tv_ctx_it[tv_ctx_n++] = TVC_REMOVE;
+    tv_ctx_it[tv_ctx_n++] = TVC_SURR51; tv_ctx_it[tv_ctx_n++] = TVC_SURR71;
     tv_ctx_it[tv_ctx_n++] = TVC_CANCEL;
     tv_ctx_open = 1; tv_ctx_sel = 0; tv_ctx_t = SDL_GetTicks();
 }
@@ -2498,6 +2502,7 @@ static void tv_ctx_act(void) {
     case TVC_SHOWFAV: tv_fav_mode = 1; if (tv_fav_sel >= g_nfav) tv_fav_sel = 0; break;
     case TVC_SHOWLIST: tv_fav_mode = 0; break;
     case TVC_REMOVE: if (cur >= 0) { pl_remove(cur); tv_toast("Removed from the list"); } break;
+    case TVC_SURR51: case TVC_SURR71: if (g_dev) { SDL_PauseAudioDevice(g_dev, 1); tv_surr_dev_paused = 1; } tv_surr_on = 1; ios_surround_test(a == TVC_SURR51 ? 6 : 8); break;
     default: break;
     }
 }
@@ -3289,7 +3294,7 @@ static void draw_playlist_tv(float x, float y, float w, float h) {
 
 static void tv_ctx_draw(float W, float H) {                                  /* the menu (Select held): a panel in the middle, the chosen row marked */
     if (!tv_ctx_open) return;
-    static const char *const nm[7] = { "", "Add to favorites", "Remove from favorites", "Show favorites", "Show the loaded modules", "Remove from the list", "Cancel" };
+    static const char *const nm[9] = { "", "Add to favorites", "Remove from favorites", "Show favorites", "Show the loaded modules", "Remove from the list", "Cancel", "Surround test 5.1", "Surround test 7.1" };
     float rh = 54, pw = 560, ph = 24 + (float)tv_ctx_n * rh + 24, px = (W - pw) / 2, py = (H - ph) / 2;
     rect(0, 0, W, H, alpha(BG0, 0.55f));
     rrect(px - 1, py - 1, pw + 2, ph + 2, 15, alpha(EDGE, 0.9f)); rrect(px, py, pw, ph, 14, CARDHI);
@@ -3298,6 +3303,14 @@ static void tv_ctx_draw(float W, float H) {                                  /* 
         if (j == tv_ctx_sel) rrect(px + 10, yy, pw - 20, rh - 6, 9, alpha(VC[0], 0.30f));
         text(px + 34, yy + (rh - 6 - 22) / 2, 22, tv_ctx_it[j] == TVC_REMOVE ? (j == tv_ctx_sel ? WARN : alpha(WARN, 0.8f)) : (j == tv_ctx_sel ? TXT : DIM), nm[tv_ctx_it[j]]);
     }
+}
+static void tv_surr_draw(float W, float H) {                                 /* the surround test: what the system gave us and the channel that plays now (Menu closes it once it is done) */
+    if (!tv_surr_on) return;
+    char buf[640]; int run = ios_surround_state(buf, sizeof buf);
+    if (!run && tv_surr_dev_paused) { SDL_PauseAudioDevice(g_dev, 0); ios_audio_longform(); tv_surr_dev_paused = 0; }
+    rect(0, 0, W, H, alpha(BG0, 0.80f));
+    float y = H * 0.18f; char *p = buf;
+    while (*p) { char *nl = strchr(p, '\n'); if (nl) *nl = 0; text(W * 0.08f, y, 24, TXT, p); y += 36; if (!nl) break; p = nl + 1; }
 }
 #endif
 static void draw_ui(double t) {
@@ -3325,6 +3338,7 @@ static void draw_ui(double t) {
         draw_ui_portrait(aw - lw, ah + M);                                      /* right: the player (the phone layout keeps one margin above the end of its height, so the bottom edges line up with the list) */
         g_ox = 0; g_oy = 0; view_w = vw0; view_h = vh0;
         tv_ctx_draw(W, H);
+        tv_surr_draw(W, H);
         draw_fps(W, H);
         return;
     }
@@ -5101,7 +5115,7 @@ static void iter(void) {
 #if defined(__APPLE__) && TARGET_OS_TV
     {   /* The Menu button: while the context menu is open the app gets it (as Escape: it closes the menu); otherwise the system takes it (the Apple TV home screen). The system takes
          * the button over completely while the controller UI events are on, so they follow the menu. Not switched within 0.6 s of the last menu action (a press on its way). */
-        int pass = !tv_ctx_open;
+        int pass = !tv_ctx_open && !tv_surr_on;
         if (SDL_GetTicks() - tv_ctx_t > 600) { SDL_SetHint(SDL_HINT_APPLE_TV_CONTROLLER_UI_EVENTS, pass ? "1" : "0"); }
         SDL_SetHint("NG_TV_MENU_TO_SYSTEM", pass ? "1" : "0");
         if (getenv("NGPLAYER_TEST_TVCTX")) { static int o; if (!o && SDL_GetTicks() > 3000) { o = 1; if (getenv("NGPLAYER_TEST_TVFAV")) { tv_fav_mode = 1; if (!g_nfav) { g_fav[0].id = 192184; snprintf(g_fav[0].title, 96, "Unknown World"); g_fav[1].id = 160140; snprintf(g_fav[1].title, 96, "UnreaL ][ / PM"); g_nfav = 2; } } tv_ctx_show(); } }      /* test hook: the menu (and the favorites list) */
@@ -5153,6 +5167,7 @@ static void iter(void) {
                 if (ma_open) { ma_key(&e.key); break; }
                 if (ms_open) { midi_setup_key(&e.key); break; }
 #if defined(__APPLE__) && TARGET_OS_TV
+                if (tv_surr_on) { char tb[8]; if (!ios_surround_state(tb, sizeof tb)) { tv_surr_on = 0; tv_ctx_t = SDL_GetTicks(); } break; }   /* the surround test text: a key closes it once the test is over */
                 if (tv_ctx_open) {                                            /* the menu is open: Up / Down choose, Select acts, Menu closes */
                     switch (e.key.keysym.sym) {
                     case SDLK_UP: if (tv_ctx_sel > 0) tv_ctx_sel--; break;
