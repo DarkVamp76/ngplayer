@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <cstdint>
 #include <cstring>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -27,16 +28,21 @@ typedef struct { char id[160]; char name[96]; } ngm2_port;
 struct ngm2_conn { MidiSession session{ nullptr }; MidiEndpointConnection conn{ nullptr }; uint8_t group = 0; };
 
 static bool g_ready = false;
+static char g_err[256] = "";
+NGM2_API int ngm2_error(char *out, int cap) { std::strncpy(out, g_err, (size_t)cap - 1); out[cap - 1] = 0; return (int)std::strlen(out); }
 
+static void utf8(const winrt::hstring &h, char *out, size_t cap);
 static bool ensure(void) {
     if (g_ready) return true;
     try {
         winrt::init_apartment();
     } catch (...) {}                                                                   // already initialised by the host: fine
     try {
-        if (!MidiApi::EnsureServiceAvailable()) return false;
+        if (!MidiApi::EnsureServiceAvailable()) { std::strcpy(g_err, "EnsureServiceAvailable returned false"); return false; }
         g_ready = true;
-    } catch (...) { return false; }
+    } catch (winrt::hresult_error const &e) {
+        char t[200]; utf8(e.message(), t, sizeof t); std::snprintf(g_err, sizeof g_err, "0x%08X %s", (unsigned)e.code().value, t); return false;
+    } catch (...) { std::strcpy(g_err, "exception"); return false; }
     return g_ready;
 }
 
@@ -95,6 +101,7 @@ static uint64_t stamp(double delay) {                                           
 // one MIDI 1.0 message (3 bytes at most) or a whole SysEx F0 .. F7; delay in seconds from now. Returns 1 when it was handed to the service.
 NGM2_API int ngm2_send(ngm2_conn *c, const unsigned char *m, int len, double delay) {
     if (!c || !c->conn || !m || len <= 0) return 0;
+    thread_local bool apt = false; if (!apt) { apt = true; try { winrt::init_apartment(); } catch (...) {} }      // the scheduler thread of the host: MTA like the rest
     try {
         uint64_t ts = stamp(delay); uint32_t g = (uint32_t)(c->group & 15) << 24;
         uint8_t st = m[0];

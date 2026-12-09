@@ -2279,11 +2279,14 @@ static int ms_open, ms_n, ms_sel;                 /* ms_sel: the line the keyboa
 static MidiOutPort ms_port[MS_MAX];
 static Uint32 ms_t;
 static void ms_refresh(void) { ms_n = NG_HWMIDI ? midi_output_ports(ms_port, MS_MAX) : 0; ms_t = SDL_GetTicks(); }
+#ifdef NG_HWMIDI_WIN
+static int ms_sw_vis(void) { return !(midi_hardware_on() && !strncmp(midi_output_id(), "m2:", 3)); }      /* the switch is for the classic (WinMM) ports; Windows MIDI Services sends time-stamped anyway */
+#endif
 static void ms_geom(float *x, float *y, float *w, float *h, float *rowh) {
     *w = view_w - 24 < 600 ? view_w - 24 : 600; *rowh = 46;
     *h = 128 + (float)(1 + (ms_n ? ms_n : 1)) * *rowh + 34;
 #ifdef NG_HWMIDI_WIN
-    *h += 60;                                                                       /* the stream switch */
+    if (ms_sw_vis()) *h += 60;                                                      /* the timing switch */
 #endif
     if (*h > view_h - 24) *h = view_h - 24;
     *x = (view_w - *w) / 2; *y = (view_h - *h) / 2;
@@ -2323,7 +2326,7 @@ static void midi_apply(int row) {                 /* row 0 = SoundFont, row i = 
 static void midi_stream_toggle(void) {            /* Windows: plain midiOut <-> time-stamped midiStream; the open port is opened again */
     midi_hw_stream_set(!midi_hw_stream_get());
     if (midi_hardware_on()) { int row = 0; for (int i = 0; i < ms_n; i++) if (!strcmp(midi_output_id(), ms_port[i].id)) row = i + 1; if (row) midi_apply(row); }
-    snprintf(toast_txt, sizeof toast_txt, "MIDI: %s", midi_hw_stream_get() ? "time-stamped stream" : "direct output"); toast_t = 2.0f;
+    snprintf(toast_txt, sizeof toast_txt, "Precise timing: %s", midi_hw_stream_get() ? "on" : "off"); toast_t = 2.0f;
 #ifndef __EMSCRIPTEN__
     settings_save();
 #endif
@@ -2342,7 +2345,7 @@ static void midi_setup_click(float cx, float cy) {  /* a click or tap while the 
     if (cx < x || cx >= x + w || cy < y || cy >= y + h) { ms_open = 0; return; }
     if (cx >= x + w - 52 && cx < x + w - 14 && cy >= y + 14 && cy < y + 50) { ms_open = 0; return; }       /* the x */
 #ifdef NG_HWMIDI_WIN
-    if (cy >= ms_sw_y() && cy < ms_sw_y() + 40 && cx >= x + 16 && cx < x + w - 16) { midi_stream_toggle(); return; }
+    if (ms_sw_vis() && cy >= ms_sw_y() && cy < ms_sw_y() + 40 && cx >= x + 16 && cx < x + w - 16) { midi_stream_toggle(); return; }
 #endif
     int r = ms_row_at(cx, cy); if (r >= 0) midi_apply(r);
 }
@@ -2355,7 +2358,7 @@ static void midi_setup_key(const SDL_KeyboardEvent *k) {
     case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: midi_apply(ms_sel); break;
     case SDLK_r: ms_refresh(); break;
 #ifdef NG_HWMIDI_WIN
-    case SDLK_s: midi_stream_toggle(); break;
+    case SDLK_s: if (ms_sw_vis()) midi_stream_toggle(); break;
 #endif
     default: break;
     }
@@ -2389,13 +2392,13 @@ static void draw_midi_setup(void) {
     }
     if (!ms_n) text(x + 60, ry + rh + 4, 13, WARN, "no MIDI output port found - plug the interface in");
 #ifdef NG_HWMIDI_WIN
-    {
+    if (ms_sw_vis()) {
         float sy = ms_sw_y(); int on = midi_hw_stream_get(), hv = hit(x + 16, sy, w - 32, 40);
         rrect(x + 16, sy, w - 32, 40, 9, alpha(hv ? VC[0] : EDGE, hv ? 0.22f : 0.0f));
         float tx = x + 30, ty = sy + 10;                                                          /* the switch */
         rrect(tx, ty, 40, 20, 10, alpha(on ? OKC : FAINT, on ? 0.9f : 0.4f));
         rrect(on ? tx + 22 : tx + 2, ty + 2, 16, 16, 8, BG1);
-        text(x + 84, sy + 12, 15, on ? TXT : DIM, "Time-stamped output (Windows MIDI stream)");
+        text(x + 84, sy + 12, 15, on ? TXT : DIM, "Precise timing (classic MIDI ports)");
     }
 #endif
     float fy = y + h - 30;
