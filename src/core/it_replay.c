@@ -1,6 +1,7 @@
 /* IT-Replayer (Impulse-Tracker-Semantik, nach ITTECH/Schism-Verhalten). GPL-3.0-or-later
  * Stand: Kern ohne Envelopes/NNA/Filter (Sample- und einfacher Instrument-Modus). */
 #include "it.h"
+#include "core.h"
 extern unsigned long long xplay_mute;
 #include "it_tables.h"
 #include <math.h>
@@ -55,6 +56,7 @@ typedef struct ITPlayer {
     double *tkbuf; int16_t *tkout; int tkcap; int solo; long long nsamp;
     float *scb; int scl; unsigned scn;   /* Scope-Ringpuffer je Kanal */
     float *tksc; int tkscap;             /* Scope des laufenden Ticks: [64][tk_len] */
+    float *tkstem; int tkstemcap, tksn;  /* 3D test: the voices by position for the running tick, [12][tk_len] (see xm_replay.c) */
 } ITPlayer;
 
 /* Rampen bei Retrigger auf klingendem Kanal (Samples bei 44,1 kHz; entsprechen libopenmpt: 363 us Einblendung, 952 us Ausblendung) */
@@ -827,7 +829,7 @@ static void update_channels(ITPlayer *p){
 static inline double samp(const ITSmp *m, uint32_t i){ return m->is16 ? ((const int16_t *)m->data)[i] : ((const int8_t *)m->data)[i] * 256.0; }
 static inline double samp2(const ITSmp *m, uint32_t i){ return m->is16 ? ((const int16_t *)m->data2)[i] : ((const int8_t *)m->data2)[i] * 256.0; }
 
-static void mix_voice(ITPlayer *p, V *c, double *mix, int n, int fast_ramp_len, float *sc){
+static void mix_voice(ITPlayer *p, V *c, double *mix, int n, int fast_ramp_len, float *sc, float *stem){
     if (!c->smp || !c->smp->data || !c->len) return;
     if (!c->active && c->pgl == 0 && c->pgr == 0) return;
     double step = c->active ? c->step : 0.0;
@@ -849,9 +851,9 @@ static void mix_voice(ITPlayer *p, V *c, double *mix, int n, int fast_ramp_len, 
         if (m->data2) {
             double r0 = samp2(m, idx), r1 = samp2(m, nx < m->len ? nx : idx), vr = r0 + (r1 - r0) * fr;
             if (c->flags & F_FILT) { double t = c->fa0 * vr + c->fb0 * c->fy[1][0] + c->fb1 * c->fy[1][1]; c->fy[1][1] = c->fy[1][0]; c->fy[1][0] = t; vr = t; }
-            mix[2 * i] += v * gl; mix[2 * i + 1] += vr * gr;
+            if (stem) stem[i] += (float)((v * fabs(gl) + vr * fabs(gr)) / 32768.0); mix[2 * i] += v * gl; mix[2 * i + 1] += vr * gr;
             if (sc) sc[i] += (float)((v * gl + vr * gr) * 0.5 / 32768.0);
-        } else { mix[2 * i] += v * gl; mix[2 * i + 1] += v * gr; if (sc) sc[i] += (float)((v * gl + v * gr) * 0.5 / 32768.0); }
+        } else { if (stem) stem[i] += (float)(v * (fabs(gl) + fabs(gr)) / 32768.0); mix[2 * i] += v * gl; mix[2 * i + 1] += v * gr; if (sc) sc[i] += (float)((v * gl + v * gr) * 0.5 / 32768.0); }
         c->pos += dir * step;
         if (dir > 0) {
             if (c->pos >= c->len) {
@@ -914,8 +916,9 @@ void itp_pos(const ITPlayer *p, int *ord, int *pat, int *row){ *ord = p->cur_ord
 void itp_set_scope(ITPlayer *p, float *buf, int len){ p->scb = buf; p->scl = len; p->scn = 0; }
 int itp_chan_pan(const ITPlayer *p, int ch){ int v = p->ch[ch].pan; return v > 255 ? 255 : v < 0 ? 0 : v; }
 unsigned itp_scope_pos(const ITPlayer *p){ return p->scn; }
-void itp_free(ITPlayer *p){ if (p) { free(p->visited); free(p->tkbuf); free(p->tkout); free(p->tksc); free(p); } }
+void itp_free(ITPlayer *p){ if (p) { free(p->visited); free(p->tkbuf); free(p->tkout); free(p->tksc); free(p->tkstem); free(p); } }
 
+static float *stem_row(ITPlayer *p, int ch) { return p->tksn ? p->tkstem + (size_t)xxm_stem_idx(ch, 64, p->tksn) * p->tk_len : NULL; }
 int itp_render(ITPlayer *p, int16_t *out, int n){
     int done = 0;
     while (done < n) {
@@ -933,16 +936,19 @@ int itp_render(ITPlayer *p, int16_t *out, int n){
             memset(p->tkbuf, 0, sizeof(double) * 2 * p->tk_len);
             if (p->scb) { if (p->tkscap < p->tk_len) { p->tkscap = p->tk_len; p->tksc = realloc(p->tksc, sizeof(float) * 64 * (size_t)p->tkscap); } memset(p->tksc, 0, sizeof(float) * 64 * (size_t)p->tk_len); }
             p->nsamp += p->tk_len;
-            for (int i = 0; i < 192; i++) { if ((p->solo < 0 || i == p->solo || (i >= 64 && p->ch[i].master == p->solo + 1)) && !((xplay_mute >> (i < 64 ? i : (p->ch[i].master > 0 && p->ch[i].master <= 64 ? p->ch[i].master - 1 : 63))) & 1)) mix_voice(p, &p->ch[i], p->tkbuf, p->tk_len, 32, p->scb ? p->tksc + (size_t)(i < 64 ? i : (p->ch[i].master > 0 && p->ch[i].master <= 64 ? p->ch[i].master - 1 : 63)) * p->tk_len : NULL); p->ch[i].pgl = p->ch[i].gl; p->ch[i].pgr = p->ch[i].gr; p->ch[i].rlen = 0; }
+            { int sn = xxm_stem_n_for(p); if (sn > 12) sn = 12; p->tksn = sn;           /* 3D test: the voices go to the stem rows instead of the stereo mix */
+              if (sn) { if (p->tkstemcap < p->tk_len) { p->tkstemcap = p->tk_len; p->tkstem = realloc(p->tkstem, sizeof(float) * 12 * (size_t)p->tkstemcap); } memset(p->tkstem, 0, sizeof(float) * 12 * (size_t)p->tk_len); } }
+            for (int i = 0; i < 192; i++) { if ((p->solo < 0 || i == p->solo || (i >= 64 && p->ch[i].master == p->solo + 1)) && !((xplay_mute >> (i < 64 ? i : (p->ch[i].master > 0 && p->ch[i].master <= 64 ? p->ch[i].master - 1 : 63))) & 1)) mix_voice(p, &p->ch[i], p->tkbuf, p->tk_len, 32, p->scb ? p->tksc + (size_t)(i < 64 ? i : (p->ch[i].master > 0 && p->ch[i].master <= 64 ? p->ch[i].master - 1 : 63)) * p->tk_len : NULL, stem_row(p, i < 64 ? i : (p->ch[i].master > 0 && p->ch[i].master <= 64 ? p->ch[i].master - 1 : 63))); p->ch[i].pgl = p->ch[i].gl; p->ch[i].pgr = p->ch[i].gr; p->ch[i].rlen = 0; }
             for (int i = 0; i < p->nghost; i++) {
                 V *g = &p->ghost[i]; int mi = g->master - 1;
-                if ((p->solo < 0 || mi == p->solo) && !((xplay_mute >> mi) & 1)) mix_voice(p, g, p->tkbuf, p->tk_len, 32, p->scb ? p->tksc + (size_t)mi * p->tk_len : NULL);
+                if ((p->solo < 0 || mi == p->solo) && !((xplay_mute >> mi) & 1)) mix_voice(p, g, p->tkbuf, p->tk_len, 32, p->scb ? p->tksc + (size_t)mi * p->tk_len : NULL, stem_row(p, mi));
             }
             p->nghost = 0;
             for (int i = 0; i < 2 * p->tk_len; i++) { double v = p->tkbuf[i]; v = v > 32767 ? 32767 : v < -32768 ? -32768 : v; p->tkout[i] = (int16_t)lrint(v); }
         }
         int k = p->tk_left < n - done ? p->tk_left : n - done, off = p->tk_len - p->tk_left;
         memcpy(out + 2 * done, p->tkout + 2 * off, sizeof(int16_t) * 2 * k);
+        if (p->tksn) { unsigned w = xxm_stem_w; for (int j = 0; j < k; j++) { for (int c = 0; c < 12; c++) xxm_stem_ring[c][w & (XXM_STEMN - 1)] = p->tkstem[(size_t)c * p->tk_len + off + j]; w++; } __atomic_store_n(&xxm_stem_w, w, __ATOMIC_RELEASE); }
         if (p->scb) { int hs = p->tksc && p->tkscap >= p->tk_len;   /* Scope mitten im Tick eingeschaltet (Spulen): Rest des Ticks ohne Scopedaten */
             for (int j = 0; j < k; j++) { unsigned w = p->scn & (unsigned)(p->scl - 1); for (int c = 0; c < 64; c++) p->scb[(size_t)c * p->scl + w] = hs ? p->tksc[(size_t)c * p->tk_len + off + j] : 0.0f; p->scn++; } }
         p->tk_left -= k; done += k;

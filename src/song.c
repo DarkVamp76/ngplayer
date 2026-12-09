@@ -650,6 +650,11 @@ void song_close(Song *s) {
     free(s);
 }
 
+extern void *volatile xxm_stem_owner;
+extern void xxm_stem_reset(void);
+int song_stem_active(const Song *s) { void *o = s ? (s->ip ? (void *)s->ip : s->xxp ? (void *)s->xxp : (void *)s->xp) : NULL; return o && o == xxm_stem_owner && xxm_stem_n > 0; }      /* the voices of this song go to the speakers: its stereo mix is only for the pictures */
+extern volatile int xxm_stem_n;
+void song_stem_attach(Song *s) { void *o = s ? (s->ip ? (void *)s->ip : s->xxp ? (void *)s->xxp : (void *)s->xp) : NULL; if (o != xxm_stem_owner) { xxm_stem_reset(); xxm_stem_owner = o; } }     /* the 3D test: this instance feeds the stem rings (the one that is heard) */
 int song_render(Song *s, int16_t *out, int n) {
     if (s->mi) { midi_set_mute(s->mi, (unsigned)song_get_mute()); return midi_render(s->mi, out, n); }
     if (s->op) { opl_set_mute(s->op, (unsigned)song_get_mute()); return opl_render(s->op, out, n); }

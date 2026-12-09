@@ -113,6 +113,11 @@ typedef struct XXPlayer XXPlayer;
 XXPlayer *xxm_new(const XSong *s, int rate);
 void xxm_free(XXPlayer *p);
 int xxm_render(XXPlayer *p, int16_t *out, int n);
+#define XXM_STEMN 16384                       /* 3D test: the stem rings (see xm_replay.c) */
+extern float xxm_stem_ring[12][XXM_STEMN]; extern volatile unsigned xxm_stem_w; extern volatile int xxm_stem_n, xxm_stem_rest; extern void *volatile xxm_stem_owner; int xxm_stem_n_for(const void *p);
+extern signed char xxm_stem_map[64]; extern volatile int xxm_stem_next; void xxm_stem_reset(void);
+/* the position (0 .. n-1) of channel i in the 3D test: with up to 16 channels simply i modulo n; with more (IT, big S3M) the channels that really sound are dealt out one after the other in the order they first sound */
+static inline int xxm_stem_idx(int i, int nch, int n) { if (nch <= 16) return i % n; i &= 63; signed char m = xxm_stem_map[i]; if (m < 0) { m = (signed char)(xxm_stem_next++ % n); xxm_stem_map[i] = m; } return m; }
 int xxm_order(const XXPlayer *p);
 XPlayer *xplay_new(const XSong *s, int rate);
 void xplay_free(XPlayer *p);

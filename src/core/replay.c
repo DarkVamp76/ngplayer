@@ -693,7 +693,7 @@ int xplay_render(XPlayer *p, int16_t *out, int n){
         if (chunk > n - done_frames) chunk = n - done_frames;
         xpos_t += (double)chunk / p->rate;
         for (int f = 0; f < chunk; f++) {
-            double l = 0, r = 0, cs[NCH];
+            double l = 0, r = 0, cs[NCH], sv[12] = {0}; int sn = xxm_stem_n_for(p); if (sn > 12) sn = 12;
             for (int i = 0; i < s->nch; i++) cs[i] = 0;
             for (int i = 0; i < s->nch; i++) {
                 Voice *v = &p->v[i];
@@ -726,7 +726,7 @@ int xplay_render(XPlayer *p, int16_t *out, int n){
                 cs[i] = sm;
                 { double pr = s->linpan ? (v->pan >= 255 ? 1.0 : v->pan / 256.0) : v->pan == 128 ? 0.5 : (1.0 + 30.0 * v->pan / 255.0) / 32.0;   /* pan 128 (mono S3M, never made by the ST3 pan table): exactly centred; S3M gemessen: R = (2n+1)/32, n=pan>>4; MOD vorlaeufig */
                   pr = pr < 0 ? 0 : pr > 1 ? 1 : pr;
-                  l += sm * (1.0 - pr); r += sm * pr; }
+                  if (sn) sv[xxm_stem_idx(i, s->nch, sn)] += sm; l += sm * (1.0 - pr); r += sm * pr; }
                 v->pos += v->step;
                 if (v->pend && ((v->loop && v->pos >= v->le) || (!v->loop && v->pos >= v->len))) {   /* latched sample takes over at the loop end: plays its repeat part */
                     const XSmp *q = v->pend; v->pend = NULL;
@@ -743,6 +743,7 @@ int xplay_render(XPlayer *p, int16_t *out, int n){
                 for (int i = 0; i < s->nch && i < 64; i++) { int oc = (int)s->adlib_ch[i] - 1; if (oc >= 0 && co) cs[i] = co[oc] * 1.15 / 32768.0 / master; }
             }
             if (p->scb) { unsigned w = p->scn & (unsigned)(p->scl - 1); for (int i = 0; i < s->nch; i++) p->scb[(size_t)i * p->scl + w] = (float)(cs[i] * master * 2.0); p->scn++; }
+            if (sn) { unsigned w = xxm_stem_w; for (int i = 0; i < 12; i++) xxm_stem_ring[i][w & (XXM_STEMN - 1)] = (float)(sv[i] * master); __atomic_store_n(&xxm_stem_w, w + 1, __ATOMIC_RELEASE); }      /* 3D test, see xm_replay.c */
             l *= master * 32767; r *= master * 32767;
             if (p->has_opl) { l += ofr[0] * 1.15; r += ofr[1] * 1.15; }
             if (p->lp) { p->lpl += p->lpa * (l - p->lpl); p->lpr += p->lpa * (r - p->lpr); l = p->lpl; r = p->lpr; }
