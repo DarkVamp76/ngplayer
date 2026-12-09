@@ -169,6 +169,7 @@ struct MidiHw {
 #ifdef NG_HWMIDI_WIN
     HMIDIOUT out; CRITICAL_SECTION lock; HANDLE wake, thr;
     struct { MIDIHDR h; } sx[16];                        /* SysEx buffers in flight (WinMM keeps them until the device has sent them) */
+    int m2; void *m2c;                                   /* Windows MIDI Services through ngplayer_midi2.dll (the service sends at the time stamp) */
     int stream; HMIDISTRM strm; double t0; DWORD lasttick; CRITICAL_SECTION slock; MIDIHDR *fl[256];   /* stream mode (NGPLAYER_MIDI_STREAM): midiStreamOut with time-stamped events */
 #else
     MIDIClientRef cli; MIDIPortRef port; MIDIEndpointRef dst;
@@ -223,6 +224,27 @@ static void hw_wake(MidiHw *h) {
 static int g_stream;
 void midi_hw_stream_set(int on) { g_stream = on != 0; }
 int midi_hw_stream_get(void) { return g_stream; }
+/* ---- Windows MIDI Services: ngplayer_midi2.dll (built with MSVC, packaging/windows/midi2) is loaded when it is there; the machine may not have the service: then everything stays with WinMM ---- */
+typedef struct { char id[160]; char name[96]; } M2Port;
+static HMODULE m2dll; static int m2tried, m2ok;
+static int (*m2_available)(void); static int (*m2_list)(M2Port *, int); static void *(*m2_open)(const char *); static void (*m2_close)(void *);
+static int (*m2_send)(void *, const unsigned char *, int, double); static int (*m2_error)(char *, int);
+static M2Port m2tab[32]; static int m2n;
+static int m2_load(void) {
+    if (m2tried) return m2ok;
+    m2tried = 1;
+    int log = getenv("NGPLAYER_MIDI_LOG") != NULL;
+    m2dll = LoadLibraryA("ngplayer_midi2.dll");
+    if (!m2dll) { if (log) fprintf(stderr, "midi2: ngplayer_midi2.dll not found\n"); return 0; }
+    m2_available = (int (*)(void))GetProcAddress(m2dll, "ngm2_available"); m2_list = (int (*)(M2Port *, int))GetProcAddress(m2dll, "ngm2_list");
+    m2_open = (void *(*)(const char *))GetProcAddress(m2dll, "ngm2_open"); m2_close = (void (*)(void *))GetProcAddress(m2dll, "ngm2_close");
+    m2_send = (int (*)(void *, const unsigned char *, int, double))GetProcAddress(m2dll, "ngm2_send"); m2_error = (int (*)(char *, int))GetProcAddress(m2dll, "ngm2_error");
+    if (!m2_available || !m2_list || !m2_open || !m2_close || !m2_send) { if (log) fprintf(stderr, "midi2: the DLL is incomplete\n"); return 0; }
+    m2ok = m2_available();
+    if (log) { char e[256] = ""; if (m2_error) m2_error(e, sizeof e); fprintf(stderr, "midi2: service %s %s\n", m2ok ? "available" : "NOT available", e); }
+    return m2ok;
+}
+
 /* ---- Windows stream mode: every message is a one-event stream buffer whose delta time is counted from the one before; the stream clock runs at 10000 ticks a second.
  * The clock of the stream is followed through midiStreamPosition, so the two clocks do not drift apart. ---- */
 #ifndef MEVT_LONGMSG
@@ -281,6 +303,7 @@ static void strm_out(MidiHw *h, const unsigned char *m, int len, double at) {
 /* ---- the device: one message, now ---- */
 static void hw_out(MidiHw *h, const unsigned char *m, int len, double at) {
 #ifdef NG_HWMIDI_WIN
+    if (h->m2) { double d = at - hw_now(); m2_send(h->m2c, m, len, d > 0 ? d : 0); return; }
     if (h->stream) { strm_out(h, m, len, at); return; }
     if (len <= 3 && m[0] != 0xF0) {
         DWORD v = m[0] | (len > 1 ? (DWORD)m[1] << 8 : 0) | (len > 2 ? (DWORD)m[2] << 16 : 0);
@@ -320,7 +343,7 @@ static void *hw_thread(void *arg) {
             if (h->nq == 0) break;
             double dt = h->q[0].t - hw_now();
 #ifdef NG_HWMIDI_WIN
-            if (!h->stream) { if (dt <= 0.0003) break; }
+            if (!h->stream && !h->m2) { if (dt <= 0.0003) break; }
             else { if (dt <= HW_LEAD) break; dt -= HW_LEAD; }
 #else
             if (dt <= HW_LEAD) break;                                               /* CoreMIDI schedules it by its time stamp */
@@ -369,6 +392,15 @@ int midi_hw_list(MidiPort *out, int max) {
         snprintf(o->id, sizeof o->id, "%d", i); snprintf(o->client, sizeof o->client, "%s", c.szPname); snprintf(o->label, sizeof o->label, "%s", c.szPname);
         o->hw = !is_gs(c.szPname);
     }
+    if (m2_load()) {                                                                /* the same devices again through Windows MIDI Services (own entries, the name says so) */
+        m2n = m2_list(m2tab, 32);
+        for (int i = 0; i < m2n && n < max; i++) {
+            MidiPort *o = &out[n++]; memset(o, 0, sizeof *o);
+            snprintf(o->id, sizeof o->id, "m2:%d", i);
+            snprintf(o->client, sizeof o->client, "%.40s (MIDI Services)", m2tab[i].name); snprintf(o->label, sizeof o->label, "%s", o->client);
+            o->hw = !is_gs(m2tab[i].name);
+        }
+    }
     return n;
 }
 #else
@@ -400,8 +432,13 @@ MidiHw *midi_hw_open(const char *want) {
     MidiHw *h = (MidiHw *)calloc(1, sizeof *h); if (!h) return NULL;
     snprintf(h->name, sizeof h->name, "%s", ports[pick].client); snprintf(h->id, sizeof h->id, "%s", ports[pick].id);
 #ifdef NG_HWMIDI_WIN
+    if (!strncmp(ports[pick].id, "m2:", 3)) {
+        int ix = atoi(ports[pick].id + 3); if (ix < 0 || ix >= m2n) { free(h); return NULL; }
+        h->m2c = m2_open(m2tab[ix].id); if (!h->m2c) { free(h); return NULL; }
+        h->m2 = 1;
+    } else
     if (g_stream || getenv("NGPLAYER_MIDI_STREAM")) h->stream = strm_open(h, (UINT)atoi(ports[pick].id));      /* experimental: time-stamped midiStream, else the plain midiOut below */
-    if (!h->stream && midiOutOpen(&h->out, (UINT)atoi(ports[pick].id), 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) { free(h); return NULL; }
+    if (!h->m2 && !h->stream && midiOutOpen(&h->out, (UINT)atoi(ports[pick].id), 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) { free(h); return NULL; }
     InitializeCriticalSection(&h->lock); h->wake = CreateEvent(NULL, FALSE, FALSE, NULL);
     timeBeginPeriod(1);                                                            /* 1 ms timer: the sleeps of the thread are exact enough */
     h->thr = CreateThread(NULL, 0, hw_thread_win, h, 0, NULL);
@@ -464,6 +501,9 @@ void midi_hw_close(MidiHw *h) {
     h->quit = 1; hw_wake(h);
 #ifdef NG_HWMIDI_WIN
     WaitForSingleObject(h->thr, 2000); CloseHandle(h->thr); CloseHandle(h->wake);
+    if (h->m2) {
+        Sleep(60); m2_close(h->m2c); timeEndPeriod(1); DeleteCriticalSection(&h->lock); free(h->q); free(h); return;
+    }
     if (h->stream) {
         Sleep(60);                                                                  /* let the stream play the panic */
         midiStreamStop(h->strm);
