@@ -679,10 +679,12 @@ static void win_surr_sync(void) {                                /* every frame:
     }
     if (want != xxm_stem_n) { xxm_stem_reset(); xxm_stem_n = want; }
 }
-static void win_surr_toggle(void) {                              /* key U: stereo <-> surround (7.1 or the device's own 5.1) */
-    g_wsurr = g_wout > 2 ? 0 : 1;
+static void win_surr_set(int mode) {                             /* the Setup window: 0 = automatic, 1 = stereo, 2 = surround (7.1 or the device's own 5.1) */
+    int w = mode == 0 ? -1 : mode == 1 ? 0 : 1;
+    if (w == g_wsurr) return;
+    g_wsurr = w;
     win_audio_open();
-    if (g_wout <= 2) { snprintf(toast_txt, sizeof toast_txt, g_wsurr ? "Surround: no multichannel output" : "Stereo"); }
+    if (g_wout <= 2) snprintf(toast_txt, sizeof toast_txt, g_wsurr == 1 ? "Surround: no multichannel output" : "Stereo");
     else snprintf(toast_txt, sizeof toast_txt, "Surround: %d channels", g_wout);
     toast_t = 2.2f; settings_save();
 }
@@ -2389,9 +2391,21 @@ static void ms_geom(float *x, float *y, float *w, float *h, float *rowh) {
 #ifdef NG_HWMIDI_WIN
     if (ms_sw_vis()) *h += 60;                                                      /* the timing switch */
 #endif
+#ifdef _WIN32
+    *h += 28 + 3 * 40 + 8;                                                          /* the surround choice */
+#endif
     if (*h > view_h - 24) *h = view_h - 24;
     *x = (view_w - *w) / 2; *y = (view_h - *h) / 2;
 }
+#ifdef _WIN32
+static float ms_surr_y(void) {                    /* top of the surround section */
+    float x, y, w, h, rh; ms_geom(&x, &y, &w, &h, &rh); float sw = 0;
+#ifdef NG_HWMIDI_WIN
+    if (ms_sw_vis()) sw = 60;
+#endif
+    return y + 112 + (float)(1 + (ms_n ? ms_n : 1)) * rh + 10 + sw;
+}
+#endif
 static void midi_setup_show(int on) {
     if (on && !NG_HWMIDI) { snprintf(toast_txt, sizeof toast_txt, "MIDI hardware output: not available here"); toast_t = 2.0f; return; }
     ms_open = on; if (on) { ms_refresh(); ms_sel = 0; if (midi_hardware_on()) for (int i = 0; i < ms_n; i++) if (!strcmp(midi_output_id(), ms_port[i].id)) ms_sel = i + 1; }
@@ -2448,15 +2462,25 @@ static void midi_setup_click(float cx, float cy) {  /* a click or tap while the 
 #ifdef NG_HWMIDI_WIN
     if (ms_sw_vis() && cy >= ms_sw_y() && cy < ms_sw_y() + 40 && cx >= x + 16 && cx < x + w - 16) { midi_stream_toggle(); return; }
 #endif
+#ifdef _WIN32
+    { float sy = ms_surr_y() + 28; for (int k = 0; k < 3; k++) if (cy >= sy + (float)k * 40 && cy < sy + (float)k * 40 + 36 && cx >= x + 16 && cx < x + w - 16) { win_surr_set(k); ms_sel = 1 + ms_n + k; return; } }
+#endif
     int r = ms_row_at(cx, cy); if (r >= 0) midi_apply(r);
 }
 static void midi_setup_key(const SDL_KeyboardEvent *k) {
     int rows = 1 + ms_n;
+#ifdef _WIN32
+    rows += 3;                                                                       /* + the three surround lines */
+#endif
     switch (k->keysym.sym) {
     case SDLK_ESCAPE: case SDLK_m: ms_open = 0; break;
     case SDLK_UP: if (ms_sel > 0) ms_sel--; break;
     case SDLK_DOWN: if (ms_sel + 1 < rows) ms_sel++; break;
-    case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: midi_apply(ms_sel); break;
+    case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE:
+#ifdef _WIN32
+        if (ms_sel >= 1 + ms_n) { win_surr_set(ms_sel - 1 - ms_n); break; }
+#endif
+        midi_apply(ms_sel); break;
     case SDLK_r: ms_refresh(); break;
 #ifdef NG_HWMIDI_WIN
     case SDLK_s: if (ms_sw_vis()) midi_stream_toggle(); break;
@@ -2500,6 +2524,25 @@ static void draw_midi_setup(void) {
         rrect(tx, ty, 40, 20, 10, alpha(on ? OKC : FAINT, on ? 0.9f : 0.4f));
         rrect(on ? tx + 22 : tx + 2, ty + 2, 16, 16, 8, BG1);
         text(x + 84, sy + 12, 15, on ? TXT : DIM, "Precise timing (classic MIDI ports)");
+    }
+#endif
+#ifdef _WIN32
+    {   /* surround: the voices of a module on their own speakers */
+        float sy = ms_surr_y();
+        text(x + 24, sy, 12, DIM, "SURROUND SOUND");
+        rect(x + 24, sy + 20, w - 48, 1, alpha(EDGE, 0.5f));
+        static const char *const nm[3] = { "Automatic", "Stereo", "Surround (7.1)" };
+        static const char *const ds[3] = { "", "", "headphones: Windows Sonic / Dolby Atmos" };
+        int cur = g_wsurr < 0 ? 0 : g_wsurr == 0 ? 1 : 2;
+        for (int k = 0; k < 3; k++) {
+            float yy = sy + 28 + (float)k * 40; int sel = k == cur, hv = hit(x + 16, yy, w - 32, 36) || ms_sel == 1 + ms_n + k;
+            rrect(x + 16, yy, w - 32, 36, 9, alpha(sel ? OKC : (hv ? VC[0] : EDGE), sel ? 0.20f : (hv ? 0.22f : 0.0f)));
+            rrect(x + 30, yy + 10, 16, 16, 8, alpha(sel ? OKC : FAINT, sel ? 1.0f : 0.5f));
+            if (sel) rrect(x + 34, yy + 14, 8, 8, 4, BG1);
+            text(x + 60, yy + 9, 16, sel ? TXT : DIM, nm[k]);
+            char tg[64]; snprintf(tg, sizeof tg, "%s", k == 0 ? (g_wout > 2 ? "this device: surround" : "this device: stereo") : ds[k]);
+            if (w >= 520 && tg[0]) text(x + w - 32 - text_width(tg, 12) - 6, yy + 11, 12, sel ? OKC : FAINT, tg);
+        }
     }
 #endif
     float fy = y + h - 30;
@@ -5333,9 +5376,6 @@ static void iter(void) {
                 case SDLK_o: ma_show(1); break;
                 case SDLK_s: fav_toggle_entry(cur); break;     /* the song that plays: favorite on / off */
                 case SDLK_m: midi_setup_show(1); break;                                 /* the Setup window: MIDI output */
-#ifdef _WIN32
-                case SDLK_u: win_surr_toggle(); break;                                 /* surround: the voices of the module on their own speakers */
-#endif
                 case SDLK_h: midi_toggle_output(); break;                              /* MIDI files: the SoundFont or the MIDI hardware */
                 case SDLK_v: view_step(1); break;
 #if !(defined(__APPLE__) && TARGET_OS_TV)
