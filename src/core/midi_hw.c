@@ -2,7 +2,7 @@
 /* MIDI output through the ALSA sequencer: a port of ngPlayer is connected to a hardware port (or any writable port) and the messages are put on a real-time
  * queue with their time stamps, so that the notes keep their time however the audio blocks of the player come (the queue is the clock). */
 #include "midi_hw.h"
-#if NG_HWMIDI
+#if NG_HWMIDI_ALSA
 #define _GNU_SOURCE
 #include <alsa/asoundlib.h>
 #include <stdio.h>
@@ -140,6 +140,252 @@ void midi_hw_panic(MidiHw *h) {
         static const unsigned char ctl[3] = { 120, 123, 121 };                       /* all sound off, all notes off, reset all controllers */
         for (int k = 0; k < 3; k++) { unsigned char m[3] = { (unsigned char)(0xB0 | c), ctl[k], 0 }; midi_hw_send(h, m, 3, -1.0); }
     }
+}
+#elif NG_HWMIDI
+/* ---- Windows (WinMM) and macOS (CoreMIDI): neither has a queue that sends a message at a given time, so a thread of our own does it: the messages wait in a list sorted by their
+ * time (seconds of a monotonic clock, the same clock midi_hw_time() returns) and the thread sends each one when its time comes (sleeping, then a short spin for the last half millisecond). ---- */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef NG_HWMIDI_WIN
+#include <windows.h>
+#include <mmsystem.h>
+#else
+#include <pthread.h>
+#include <time.h>
+#include <unistd.h>
+#include <CoreMIDI/CoreMIDI.h>
+#include <CoreFoundation/CoreFoundation.h>
+#endif
+
+typedef struct { double t; unsigned long seq; int len; unsigned char *p; } HwEv;
+struct MidiHw {
+    char name[64], id[16];
+    HwEv *q; int nq, cap; unsigned long seq;             /* the waiting messages, sorted by (t, seq) */
+    volatile int quit;
+    double act[512]; int nact;
+#ifdef NG_HWMIDI_WIN
+    HMIDIOUT out; CRITICAL_SECTION lock; HANDLE wake, thr;
+    struct { MIDIHDR h; } sx[16];                        /* SysEx buffers in flight (WinMM keeps them until the device has sent them) */
+#else
+    MIDIClientRef cli; MIDIPortRef port; MIDIEndpointRef dst;
+    pthread_mutex_t lock; pthread_cond_t cv; pthread_t thr;
+#endif
+};
+
+static const char *strcasestr_(const char *a, const char *b) {
+    if (!*b) return a;
+    for (; *a; a++) { const char *x = a, *y = b; while (*x && *y && ((*x | 32) == (*y | 32))) { x++; y++; } if (!*y) return a; }
+    return NULL;
+}
+static double hw_now(void) {
+#ifdef NG_HWMIDI_WIN
+    static LARGE_INTEGER f; LARGE_INTEGER c; if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c); return (double)c.QuadPart / (double)f.QuadPart;
+#else
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+#endif
+}
+static void hw_lock(MidiHw *h) {
+#ifdef NG_HWMIDI_WIN
+    EnterCriticalSection(&h->lock);
+#else
+    pthread_mutex_lock(&h->lock);
+#endif
+}
+static void hw_unlock(MidiHw *h) {
+#ifdef NG_HWMIDI_WIN
+    LeaveCriticalSection(&h->lock);
+#else
+    pthread_mutex_unlock(&h->lock);
+#endif
+}
+static void hw_wake(MidiHw *h) {
+#ifdef NG_HWMIDI_WIN
+    SetEvent(h->wake);
+#else
+    pthread_cond_signal(&h->cv);
+#endif
+}
+
+/* ---- the device: one message, now ---- */
+static void hw_out(MidiHw *h, const unsigned char *m, int len) {
+#ifdef NG_HWMIDI_WIN
+    if (len <= 3 && m[0] != 0xF0) {
+        DWORD v = m[0] | (len > 1 ? (DWORD)m[1] << 8 : 0) | (len > 2 ? (DWORD)m[2] << 16 : 0);
+        midiOutShortMsg(h->out, v);
+        return;
+    }
+    int k = -1;                                                                     /* a SysEx message: a free header (the device has finished with it), waiting a moment if all are busy */
+    for (int tries = 0; tries < 2000 && k < 0; tries++) {
+        for (int i = 0; i < 16; i++) {
+            MIDIHDR *hd = &h->sx[i].h;
+            if (!hd->lpData) { k = i; break; }
+            if (hd->dwFlags & MHDR_DONE) { midiOutUnprepareHeader(h->out, hd, sizeof *hd); free(hd->lpData); memset(hd, 0, sizeof *hd); k = i; break; }
+        }
+        if (k < 0) Sleep(1);
+    }
+    if (k < 0) return;
+    MIDIHDR *hd = &h->sx[k].h; memset(hd, 0, sizeof *hd);
+    hd->lpData = (LPSTR)malloc((size_t)len); if (!hd->lpData) return;
+    memcpy(hd->lpData, m, (size_t)len); hd->dwBufferLength = hd->dwBytesRecorded = (DWORD)len;
+    if (midiOutPrepareHeader(h->out, hd, sizeof *hd) != MMSYSERR_NOERROR) { free(hd->lpData); memset(hd, 0, sizeof *hd); return; }
+    if (midiOutLongMsg(h->out, hd, sizeof *hd) != MMSYSERR_NOERROR) { midiOutUnprepareHeader(h->out, hd, sizeof *hd); free(hd->lpData); memset(hd, 0, sizeof *hd); }
+#else
+    Byte buf[1024 + 256]; MIDIPacketList *pl = (MIDIPacketList *)buf; void *big = NULL;
+    if (len > 1024) { big = malloc((size_t)len + 256); if (!big) return; pl = (MIDIPacketList *)big; }
+    MIDIPacket *pk = MIDIPacketListInit(pl);
+    pk = MIDIPacketListAdd(pl, big ? (size_t)len + 256 : sizeof buf, pk, 0, (ByteCount)len, m);
+    if (pk) MIDISend(h->port, h->dst, pl);
+    free(big);
+#endif
+}
+
+static void *hw_thread(void *arg) {
+    MidiHw *h = (MidiHw *)arg;
+    for (;;) {
+        hw_lock(h);
+        for (;;) {
+            if (h->nq == 0) break;
+            double dt = h->q[0].t - hw_now();
+            if (dt <= 0.0003) break;
+            hw_unlock(h);                                                           /* not yet: sleep until just before it, new (earlier) messages wake us */
+            if (dt > 0.0015) {
+#ifdef NG_HWMIDI_WIN
+                WaitForSingleObject(h->wake, (DWORD)((dt - 0.001) * 1000.0 < 1.0 ? 1 : (dt - 0.001) * 1000.0));
+#else
+                struct timespec ts; double tw = hw_now() + dt - 0.001; ts.tv_sec = (time_t)tw; ts.tv_nsec = (long)((tw - (double)ts.tv_sec) * 1e9);
+                pthread_mutex_lock(&h->lock); pthread_cond_timedwait(&h->cv, &h->lock, &ts); pthread_mutex_unlock(&h->lock);
+#endif
+            }
+            hw_lock(h);
+            if (h->quit) break;
+        }
+        if (h->quit && h->nq == 0) { hw_unlock(h); break; }
+        if (h->nq == 0) {                                                           /* nothing to do: wait for a message (at most 50 ms, then look at quit again) */
+#ifdef NG_HWMIDI_WIN
+            hw_unlock(h); WaitForSingleObject(h->wake, 50); continue;
+#else
+            struct timespec ts; double tw = hw_now() + 0.05; ts.tv_sec = (time_t)tw; ts.tv_nsec = (long)((tw - (double)ts.tv_sec) * 1e9);
+            pthread_cond_timedwait(&h->cv, &h->lock, &ts); hw_unlock(h); continue;
+#endif
+        }
+        HwEv e = h->q[0]; memmove(&h->q[0], &h->q[1], (size_t)(h->nq - 1) * sizeof *h->q); h->nq--;
+        hw_unlock(h);
+        hw_out(h, e.p, e.len); free(e.p);
+    }
+    return NULL;
+}
+#ifdef NG_HWMIDI_WIN
+static DWORD WINAPI hw_thread_win(LPVOID a) { hw_thread(a); return 0; }
+#endif
+
+/* ---- the ports ---- */
+#ifdef NG_HWMIDI_WIN
+static int is_gs(const char *n) { return strstr(n, "Microsoft") != NULL; }        /* "Microsoft GS Wavetable Synth" (software), "Microsoft MIDI Mapper" */
+int midi_hw_list(MidiPort *out, int max) {
+    int n = 0, cnt = (int)midiOutGetNumDevs();
+    for (int i = 0; i < cnt && n < max; i++) {
+        MIDIOUTCAPSA c; if (midiOutGetDevCapsA((UINT)i, &c, sizeof c) != MMSYSERR_NOERROR) continue;
+        if (strstr(c.szPname, "MIDI Mapper")) continue;
+        MidiPort *o = &out[n++]; memset(o, 0, sizeof *o);
+        snprintf(o->id, sizeof o->id, "%d", i); snprintf(o->client, sizeof o->client, "%s", c.szPname); snprintf(o->label, sizeof o->label, "%s", c.szPname);
+        o->hw = !is_gs(c.szPname);
+    }
+    return n;
+}
+#else
+static void cf_str(CFStringRef r, char *out, size_t cap) { out[0] = 0; if (r) { CFStringGetCString(r, out, (CFIndex)cap, kCFStringEncodingUTF8); } }
+int midi_hw_list(MidiPort *out, int max) {
+    int n = 0; ItemCount cnt = MIDIGetNumberOfDestinations();
+    for (ItemCount i = 0; i < cnt && n < max; i++) {
+        MIDIEndpointRef e = MIDIGetDestination(i); if (!e) continue;
+        MidiPort *o = &out[n++]; memset(o, 0, sizeof *o);
+        SInt32 uid = 0; MIDIObjectGetIntegerProperty(e, kMIDIPropertyUniqueID, &uid);
+        snprintf(o->id, sizeof o->id, "%d", (int)uid);
+        CFStringRef nm = NULL; MIDIObjectGetStringProperty(e, kMIDIPropertyDisplayName, &nm); cf_str(nm, o->label, sizeof o->label); if (nm) CFRelease(nm);
+        nm = NULL; MIDIObjectGetStringProperty(e, kMIDIPropertyName, &nm); cf_str(nm, o->client, sizeof o->client); if (nm) CFRelease(nm);
+        if (!o->label[0]) snprintf(o->label, sizeof o->label, "%s", o->client[0] ? o->client : "MIDI");
+        if (!o->client[0]) snprintf(o->client, sizeof o->client, "%s", o->label);
+        MIDIEntityRef ent = 0; o->hw = MIDIEndpointGetEntity(e, &ent) == noErr && ent != 0;         /* an endpoint with an entity belongs to a device; one without is made by a program (IAC bus, a software synth) */
+    }
+    return n;
+}
+#endif
+
+MidiHw *midi_hw_open(const char *want) {
+    MidiPort ports[32]; int n = midi_hw_list(ports, 32), pick = -1;
+    if (want && *want) {                                                           /* an id, else a part of the name */
+        for (int i = 0; i < n && pick < 0; i++) if (!strcmp(ports[i].id, want)) pick = i;
+        for (int i = 0; i < n && pick < 0; i++) if (strcasestr_(ports[i].client, want) || strcasestr_(ports[i].label, want)) pick = i;
+    } else for (int i = 0; i < n && pick < 0; i++) if (ports[i].hw) pick = i;     /* without a wish: a device, not a software synth */
+    if (pick < 0) return NULL;
+    MidiHw *h = (MidiHw *)calloc(1, sizeof *h); if (!h) return NULL;
+    snprintf(h->name, sizeof h->name, "%s", ports[pick].client); snprintf(h->id, sizeof h->id, "%s", ports[pick].id);
+#ifdef NG_HWMIDI_WIN
+    if (midiOutOpen(&h->out, (UINT)atoi(ports[pick].id), 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) { free(h); return NULL; }
+    InitializeCriticalSection(&h->lock); h->wake = CreateEvent(NULL, FALSE, FALSE, NULL);
+    timeBeginPeriod(1);                                                            /* 1 ms timer: the sleeps of the thread are exact enough */
+    h->thr = CreateThread(NULL, 0, hw_thread_win, h, 0, NULL);
+    SetThreadPriority(h->thr, THREAD_PRIORITY_TIME_CRITICAL);
+#else
+    SInt32 uid = atoi(ports[pick].id); MIDIObjectRef obj = 0; MIDIObjectType ty;
+    if (MIDIObjectFindByUniqueID(uid, &obj, &ty) != noErr || !obj) { free(h); return NULL; }
+    h->dst = (MIDIEndpointRef)obj;
+    if (MIDIClientCreate(CFSTR("ngPlayer"), NULL, NULL, &h->cli) != noErr || MIDIOutputPortCreate(h->cli, CFSTR("MIDI out"), &h->port) != noErr) { free(h); return NULL; }
+    pthread_mutex_init(&h->lock, NULL); pthread_cond_init(&h->cv, NULL);
+    pthread_create(&h->thr, NULL, hw_thread, h);
+#endif
+    return h;
+}
+void midi_hw_id(const MidiHw *h, char *out, size_t cap) { snprintf(out, cap, "%s", h ? h->id : ""); }
+const char *midi_hw_name(const MidiHw *h) { return h ? h->name : ""; }
+double midi_hw_time(const MidiHw *h) { (void)h; return hw_now(); }
+void midi_hw_send(MidiHw *h, const unsigned char *msg, int len, double at) {
+    static int logging = -1; if (logging < 0) logging = getenv("NGPLAYER_MIDI_LOG") != NULL;
+    if (!h || len <= 0) return;
+    double t = at < 0 ? hw_now() : at;
+    if (logging) { fprintf(stderr, "%9.3f %s%3d:", t, at < 0 ? "now " : "    ", len); for (int i = 0; i < len && i < 24; i++) fprintf(stderr, " %02X", msg[i]); if (len > 24) fprintf(stderr, " ..."); fputc('\n', stderr); }
+    unsigned char *c = (unsigned char *)malloc((size_t)len); if (!c) return; memcpy(c, msg, (size_t)len);
+    hw_lock(h);
+    h->act[h->nact++ & 511] = t;
+    if (h->nq == h->cap) { int nc = h->cap ? h->cap * 2 : 1024; HwEv *nq = (HwEv *)realloc(h->q, (size_t)nc * sizeof *nq); if (!nq) { hw_unlock(h); free(c); return; } h->q = nq; h->cap = nc; }
+    int i = h->nq; while (i > 0 && h->q[i - 1].t > t) i--;                         /* sorted in: most messages arrive in order and go to the end */
+    memmove(&h->q[i + 1], &h->q[i], (size_t)(h->nq - i) * sizeof *h->q);
+    h->q[i].t = t; h->q[i].seq = h->seq++; h->q[i].len = len; h->q[i].p = c; h->nq++;
+    int first = i == 0;
+    hw_unlock(h);
+    if (first) hw_wake(h);
+}
+int midi_hw_activity(const MidiHw *h, double window) {
+    if (!h) return 0;
+    double now = hw_now(); int n = h->nact < 512 ? h->nact : 512;
+    for (int i = 0; i < n; i++) { double t = h->act[(h->nact - 1 - i) & 511]; if (t <= now && t > now - window) return 1; }
+    return 0;
+}
+void midi_hw_drop(MidiHw *h) {
+    if (!h) return;
+    hw_lock(h); for (int i = 0; i < h->nq; i++) free(h->q[i].p); h->nq = 0; hw_unlock(h);
+}
+void midi_hw_panic(MidiHw *h) {
+    if (!h) return;
+    for (int c = 0; c < 16; c++) {
+        static const unsigned char ctl[3] = { 120, 123, 121 };                       /* all sound off, all notes off, reset all controllers */
+        for (int k = 0; k < 3; k++) { unsigned char m[3] = { (unsigned char)(0xB0 | c), ctl[k], 0 }; midi_hw_send(h, m, 3, -1.0); }
+    }
+}
+void midi_hw_close(MidiHw *h) {
+    if (!h) return;
+    midi_hw_drop(h); midi_hw_panic(h);                                               /* the panic is sent by the thread before it ends */
+    h->quit = 1; hw_wake(h);
+#ifdef NG_HWMIDI_WIN
+    WaitForSingleObject(h->thr, 2000); CloseHandle(h->thr); CloseHandle(h->wake);
+    for (int i = 0; i < 16; i++) { MIDIHDR *hd = &h->sx[i].h; if (hd->lpData) { for (int w = 0; w < 100 && !(hd->dwFlags & MHDR_DONE); w++) Sleep(5); midiOutUnprepareHeader(h->out, hd, sizeof *hd); free(hd->lpData); } }
+    midiOutReset(h->out); midiOutClose(h->out); timeEndPeriod(1); DeleteCriticalSection(&h->lock);
+#else
+    pthread_join(h->thr, NULL); MIDIPortDispose(h->port); MIDIClientDispose(h->cli); pthread_mutex_destroy(&h->lock); pthread_cond_destroy(&h->cv);
+#endif
+    free(h->q); free(h);
 }
 #else
 const char *midi_hw_unused_;

@@ -2258,7 +2258,7 @@ static void seek_order(int target) {
 }
 /* MIDI output: the SoundFont or real MIDI hardware (ALSA, Linux); NGPLAYER_MIDI_OUT = a part of the device name or client:port, else the first hardware port */
 static void midi_toggle_output(void) {
-    if (!NG_HWMIDI) { snprintf(toast_txt, sizeof toast_txt, "MIDI hardware output: Linux only"); toast_t = 2.0f; return; }
+    if (!NG_HWMIDI) { snprintf(toast_txt, sizeof toast_txt, "MIDI hardware output: not available here"); toast_t = 2.0f; return; }
     int want_on = !midi_hardware_on(), on;
     if (g_dev) SDL_LockAudioDevice(g_dev);
     on = midi_set_hardware(want_on, midi_dev());
@@ -2286,7 +2286,7 @@ static void ms_geom(float *x, float *y, float *w, float *h, float *rowh) {
     *x = (view_w - *w) / 2; *y = (view_h - *h) / 2;
 }
 static void midi_setup_show(int on) {
-    if (on && !NG_HWMIDI) { snprintf(toast_txt, sizeof toast_txt, "MIDI hardware output: Linux only"); toast_t = 2.0f; return; }
+    if (on && !NG_HWMIDI) { snprintf(toast_txt, sizeof toast_txt, "MIDI hardware output: not available here"); toast_t = 2.0f; return; }
     ms_open = on; if (on) { ms_refresh(); ms_sel = 0; if (midi_hardware_on()) for (int i = 0; i < ms_n; i++) if (!strcmp(midi_output_id(), ms_port[i].id)) ms_sel = i + 1; }
 }
 /* the button that opens the Setup window: three sliders (and its name when there is room), like the one of ngSid; shown where the MIDI output can be chosen */
@@ -3546,7 +3546,7 @@ static void draw_ui(double t) {
 #if NG_HWMIDI
                 snprintf(l1, sizeof l1, "Space pause  \xb7  Left/Right \xb1" "10 s  \xb7  Up/Down track  \xb7  M MIDI setup  \xb7  H %s", midi_hardware_on() ? "SoundFont" : "hardware");
 #else
-                snprintf(l1, sizeof l1, "Space pause  \xb7  Left/Right \xb1" "10 s  \xb7  Up/Down track");        /* no MIDI hardware output here (web, macOS for now) */
+                snprintf(l1, sizeof l1, "Space pause  \xb7  Left/Right \xb1" "10 s  \xb7  Up/Down track");        /* no MIDI hardware output here (web) */
 #endif
             }
 #ifdef __EMSCRIPTEN__

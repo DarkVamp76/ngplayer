@@ -4,7 +4,7 @@ CFLAGS  ?= -O2
 SDL_CFLAGS ?= $(shell sdl2-config --cflags)
 SDL_LIBS   ?= $(shell sdl2-config --libs)
 CFLAGS  += -w -Isrc -Isrc/core -Ibuild $(SDL_CFLAGS)
-LIBS     = $(SDL_LIBS) -lm $(if $(filter Linux,$(shell uname -s)),-lasound)
+LIBS     = $(SDL_LIBS) -lm $(if $(filter Linux,$(shell uname -s)),-lasound) $(if $(filter Darwin,$(shell uname -s)),-framework CoreMIDI -framework CoreFoundation)
 CORE     = $(addprefix src/core/,replay.c mod_load.c s3m_load.c stm_load.c ptm_load.c ult_load.c s669_load.c mtm_load.c asylum_load.c amf_load.c dsm_load.c sfx_load.c ahx.c med_load.c psm_load.c far_load.c mdl_load.c xm_load.c dbm_load.c xm_replay.c it_load.c dtm_load.c okt_load.c tp_common.c tp_2x3x.c tp_4x.c tp_5x6x.c aon.c sa.c fc.c bp.c sd1.c sd2.c umx.c gdm_load.c opl_replay.c opl/opl3.c ym7128b/YM7128B_emu.c adgold.c a2m_unpack.c a2m_load.c a2m_replay.c herad.c rad.c lds.c it_replay.c it_unpack.c period.c dmf_load.c dmf_replay.c tfmx_load.c tfmx_replay.c midi.c midi_hw.c ml_load.c ml_tables.c ml_play.c ml_effects.c ml_parteffects.c ml_waveeffects.c ml_replay.c)
 SRC      = src/main.c src/gfx_gl.c src/song.c src/net.c $(CORE)
 PREFIX  ?= /usr/local
@@ -32,7 +32,7 @@ build/ngrender: tools/render.c $(CORE)
 # Hilfswerkzeug: beliebiges Modul (alle Formate von song.c) -> WAV, fuer den Vergleich mit libopenmpt
 build/songrender: tools/songrender.c src/song.c $(CORE)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -o $@ tools/songrender.c src/song.c $(CORE) -lm $(if $(filter Linux,$(shell uname -s)),-lasound)
+	$(CC) $(CFLAGS) -o $@ tools/songrender.c src/song.c $(CORE) -lm $(if $(filter Linux,$(shell uname -s)),-lasound) $(if $(filter Darwin,$(shell uname -s)),-framework CoreMIDI -framework CoreFoundation)
 
 # Windows (cross build with MinGW-w64): build/win/ngplayer.exe + SDL2.dll. SDL2 for MinGW from github.com/libsdl-org/SDL releases
 # (SDL2-devel-<v>-mingw.tar.gz), unpacked to build/win-deps. Test: wine build/win/ngplayer.exe
@@ -45,7 +45,7 @@ build/win/ngplayer-res.o: packaging/windows/ngplayer.rc packaging/windows/ngplay
 build/win/ngplayer.exe: $(SRC) src/win.c build/win/ngplayer-res.o build/version.h $(wildcard src/*.h src/*.inc src/core/*.h)
 	@test -n "$(WIN_SDL)" || { echo "SDL2 for MinGW missing: unpack SDL2-devel-<v>-mingw.tar.gz to build/win-deps"; exit 1; }
 	@mkdir -p build/win
-	$(WIN_CC) -O2 -w -Isrc -Isrc/core -Ibuild -I$(WIN_SDL)/include -o $@ $(SRC) src/win.c build/win/ngplayer-res.o -L$(WIN_SDL)/lib -lmingw32 -lSDL2main -lSDL2 -lwininet -lm -mwindows -static-libgcc
+	$(WIN_CC) -O2 -w -Isrc -Isrc/core -Ibuild -I$(WIN_SDL)/include -o $@ $(SRC) src/win.c build/win/ngplayer-res.o -L$(WIN_SDL)/lib -lmingw32 -lSDL2main -lSDL2 -lwininet -lwinmm -lm -mwindows -static-libgcc
 	cp $(WIN_SDL)/bin/SDL2.dll build/win/
 
 # Windows ZIP: ngplayer.exe, SDL2.dll, the SoundFont (found next to the program), licences -> dist/ngPlayer-<version>-windows-x64.zip
