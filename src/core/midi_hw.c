@@ -220,6 +220,9 @@ static void hw_wake(MidiHw *h) {
 }
 
 #ifdef NG_HWMIDI_WIN
+static int g_stream;
+void midi_hw_stream_set(int on) { g_stream = on != 0; }
+int midi_hw_stream_get(void) { return g_stream; }
 /* ---- Windows stream mode: every message is a one-event stream buffer whose delta time is counted from the one before; the stream clock runs at 10000 ticks a second.
  * The clock of the stream is followed through midiStreamPosition, so the two clocks do not drift apart. ---- */
 #ifndef MEVT_LONGMSG
@@ -397,7 +400,7 @@ MidiHw *midi_hw_open(const char *want) {
     MidiHw *h = (MidiHw *)calloc(1, sizeof *h); if (!h) return NULL;
     snprintf(h->name, sizeof h->name, "%s", ports[pick].client); snprintf(h->id, sizeof h->id, "%s", ports[pick].id);
 #ifdef NG_HWMIDI_WIN
-    if (getenv("NGPLAYER_MIDI_STREAM")) h->stream = strm_open(h, (UINT)atoi(ports[pick].id));      /* experimental: time-stamped midiStream, else the plain midiOut below */
+    if (g_stream || getenv("NGPLAYER_MIDI_STREAM")) h->stream = strm_open(h, (UINT)atoi(ports[pick].id));      /* experimental: time-stamped midiStream, else the plain midiOut below */
     if (!h->stream && midiOutOpen(&h->out, (UINT)atoi(ports[pick].id), 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) { free(h); return NULL; }
     InitializeCriticalSection(&h->lock); h->wake = CreateEvent(NULL, FALSE, FALSE, NULL);
     timeBeginPeriod(1);                                                            /* 1 ms timer: the sleeps of the thread are exact enough */

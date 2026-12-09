@@ -23,6 +23,10 @@
 typedef struct MidiHw MidiHw;
 
 typedef struct { char id[16]; char client[64]; char label[112]; int hw; } MidiPort;   /* id "client:port", client name, "client - port" for the list, hw: a kernel (real hardware) port */
+#ifdef NG_HWMIDI_WIN
+void    midi_hw_stream_set(int on);                     /* Windows: send through a time-stamped midiStream (takes effect when the port is opened) */
+int     midi_hw_stream_get(void);
+#endif
 int     midi_hw_list(MidiPort *out, int max);              /* every port that can take MIDI output (not ourselves, not the loop-back); returns how many */
 void    midi_hw_id(const MidiHw *h, char *out, size_t cap);  /* "client:port" of the port in use */
 MidiHw *midi_hw_open(const char *want);                 /* want: NULL / "" = the first hardware port, else a part of the client or port name ("UM-ONE") or "client:port" (24:0); NULL if none */

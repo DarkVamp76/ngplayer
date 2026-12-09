@@ -2282,6 +2282,9 @@ static void ms_refresh(void) { ms_n = NG_HWMIDI ? midi_output_ports(ms_port, MS_
 static void ms_geom(float *x, float *y, float *w, float *h, float *rowh) {
     *w = view_w - 24 < 600 ? view_w - 24 : 600; *rowh = 46;
     *h = 128 + (float)(1 + (ms_n ? ms_n : 1)) * *rowh + 34;
+#ifdef NG_HWMIDI_WIN
+    *h += 60;                                                                       /* the stream switch */
+#endif
     if (*h > view_h - 24) *h = view_h - 24;
     *x = (view_w - *w) / 2; *y = (view_h - *h) / 2;
 }
@@ -2316,6 +2319,17 @@ static void midi_apply(int row) {                 /* row 0 = SoundFont, row i = 
     settings_save();
 #endif
 }
+#ifdef NG_HWMIDI_WIN
+static void midi_stream_toggle(void) {            /* Windows: plain midiOut <-> time-stamped midiStream; the open port is opened again */
+    midi_hw_stream_set(!midi_hw_stream_get());
+    if (midi_hardware_on()) { int row = 0; for (int i = 0; i < ms_n; i++) if (!strcmp(midi_output_id(), ms_port[i].id)) row = i + 1; if (row) midi_apply(row); }
+    snprintf(toast_txt, sizeof toast_txt, "MIDI: %s", midi_hw_stream_get() ? "time-stamped stream" : "direct output"); toast_t = 2.0f;
+#ifndef __EMSCRIPTEN__
+    settings_save();
+#endif
+}
+static float ms_sw_y(void) { float x, y, w, h, rh; ms_geom(&x, &y, &w, &h, &rh); return y + 112 + (float)(1 + (ms_n ? ms_n : 1)) * rh + 10; }
+#endif
 static int ms_row_at(float cx, float cy) {        /* the line under a point, -1 = none */
     float x, y, w, h, rh; ms_geom(&x, &y, &w, &h, &rh);
     float ry = y + 112;
@@ -2327,6 +2341,9 @@ static void midi_setup_click(float cx, float cy) {  /* a click or tap while the 
     float x, y, w, h, rh; ms_geom(&x, &y, &w, &h, &rh);
     if (cx < x || cx >= x + w || cy < y || cy >= y + h) { ms_open = 0; return; }
     if (cx >= x + w - 52 && cx < x + w - 14 && cy >= y + 14 && cy < y + 50) { ms_open = 0; return; }       /* the x */
+#ifdef NG_HWMIDI_WIN
+    if (cy >= ms_sw_y() && cy < ms_sw_y() + 40 && cx >= x + 16 && cx < x + w - 16) { midi_stream_toggle(); return; }
+#endif
     int r = ms_row_at(cx, cy); if (r >= 0) midi_apply(r);
 }
 static void midi_setup_key(const SDL_KeyboardEvent *k) {
@@ -2337,6 +2354,9 @@ static void midi_setup_key(const SDL_KeyboardEvent *k) {
     case SDLK_DOWN: if (ms_sel + 1 < rows) ms_sel++; break;
     case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: midi_apply(ms_sel); break;
     case SDLK_r: ms_refresh(); break;
+#ifdef NG_HWMIDI_WIN
+    case SDLK_s: midi_stream_toggle(); break;
+#endif
     default: break;
     }
 }
@@ -2368,6 +2388,16 @@ static void draw_midi_setup(void) {
         text(x + w - 32 - text_width(tag, 12) - 6, yy + (rh - 6) / 2 - 7, 12, sel ? OKC : FAINT, tag);
     }
     if (!ms_n) text(x + 60, ry + rh + 4, 13, WARN, "no MIDI output port found - plug the interface in");
+#ifdef NG_HWMIDI_WIN
+    {
+        float sy = ms_sw_y(); int on = midi_hw_stream_get(), hv = hit(x + 16, sy, w - 32, 40);
+        rrect(x + 16, sy, w - 32, 40, 9, alpha(hv ? VC[0] : EDGE, hv ? 0.22f : 0.0f));
+        float tx = x + 30, ty = sy + 10;                                                          /* the switch */
+        rrect(tx, ty, 40, 20, 10, alpha(on ? OKC : FAINT, on ? 0.9f : 0.4f));
+        rrect(on ? tx + 22 : tx + 2, ty + 2, 16, 16, 8, BG1);
+        text(x + 84, sy + 12, 15, on ? TXT : DIM, "Time-stamped output (Windows MIDI stream)");
+    }
+#endif
     float fy = y + h - 30;
     if (g_conf_midi || g_conf_dev[0]) text(x + 24, fy - 18, 12, WARN, "your choice is also written to ngplayer.conf (midi_output / midi_device)");
     text(x + 24, fy, 12, FAINT, w < 520 ? "tap a line  \xb7  tap outside to close" : "Click a line  \xb7  Up / Down + Enter  \xb7  R rescans  \xb7  M or Esc closes");
@@ -3940,6 +3970,9 @@ static void settings_load(void) {
         else if (sscanf(line, "orb=%d", &v) == 1) g_vmode = v != 0;                  /* older settings files */
         else if (sscanf(line, "view=%d", &v) == 1 && v >= 0 && v < NVIEW) g_vmode = v;
         else if (sscanf(line, "midi_hw=%d", &v) == 1) g_midi_hw = v != 0;
+#ifdef NG_HWMIDI_WIN
+        else if (sscanf(line, "midi_stream=%d", &v) == 1) midi_hw_stream_set(v);
+#endif
         else if (!strncmp(line, "midi_dev=", 9)) { snprintf(g_set_dev, sizeof g_set_dev, "%s", line + 9); g_set_dev[strcspn(g_set_dev, "\r\n")] = 0; }
         else if (sscanf(line, "random=%d", &v) == 1) g_rand = v != 0;
         else if (sscanf(line, "repeat=%d", &v) == 1) { g_rpt = v == 1 || v == 2 ? v : 0; if (g_rpt) g_rand = 0; }
@@ -4053,6 +4086,9 @@ static void settings_save(void) {
     }
     fprintf(f, "window_w=%d\nwindow_h=%d\nwindow_x=%d\nwindow_y=%d\nview=%d\nrandom=%d\nrepeat=%d\nmidi_hw=%d\n", g_win_w, g_win_h, g_win_x, g_win_y, g_vmode, g_rand ? 1 : 0, g_rpt, g_midi_hw);
     if (g_set_dev[0]) fprintf(f, "midi_dev=%s\n", g_set_dev);
+#ifdef NG_HWMIDI_WIN
+    fprintf(f, "midi_stream=%d\n", midi_hw_stream_get() ? 1 : 0);
+#endif
     fclose(f);
     conf_write_midi();
 }
