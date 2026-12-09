@@ -397,6 +397,13 @@ static void adv_pos(const XSmp *m, double *pos, int *dir, double step, int *on){
         } else while (*pos >= m->le) *pos -= (m->le - m->ls);
     } else if (*pos >= m->len) *on = 0;
 }
+/* 3D test: with xxm_stem_n > 0 the first xxm_stem_n channels do not go into the stereo mix; each goes mono (pre-pan, scaled like the output) into its own ring, which the iOS
+ * app plays through Apple's 3D mixer from fixed positions around the listener. Written by the audio callback, read by the AVAudioEngine render threads. */
+float xxm_stem_ring[12][XXM_STEMN]; volatile unsigned xxm_stem_w; volatile int xxm_stem_n, xxm_stem_rest; void *volatile xxm_stem_owner;     /* only the player instance that is heard writes the rings (the length probe renders a second one, faster than real time) */
+signed char xxm_stem_map[64]; volatile int xxm_stem_next;
+void xxm_stem_reset(void) { for (int i = 0; i < 64; i++) xxm_stem_map[i] = -1; xxm_stem_next = 0; }
+int xxm_stem_n_for(const void *p) { return p == xxm_stem_owner ? xxm_stem_n : 0; }
+//        /* rest: what the other voices do: 0 = they go to the center (stem 1), 1 = muted */
 static void pan_add(double sm, int pan, double *l, double *r){
     /* XM pan law as libopenmpt: square root (equal power), L = sqrt(1-p), R = sqrt(p), p = pan/255. Scaled by 1/sqrt(2) so that a centered voice keeps the
      * level of the former linear law (0.5 per side); hard panned voices are 3 dB quieter than before. Measured on 9 XM files: with the plain square root law
@@ -419,7 +426,7 @@ int xxm_render(XXPlayer *p, int16_t *out, int n){
         }
         int chunk = (int)p->acc; if (chunk < 1) chunk = 1; if (chunk > n - done) chunk = n - done;
         for (int f = 0; f < chunk; f++) {
-            double l = 0, r = 0, el = 0, er = 0, cs[MAXCH];
+            double l = 0, r = 0, el = 0, er = 0, cs[MAXCH], sv[12] = {0}; int sn = xxm_stem_n_for(p); if (sn > 12) sn = 12;
             for (int i = 0; i < s->nch; i++) cs[i] = 0;
             for (int i = 0; i < s->nch; i++) {
                 XCh *c = &p->ch[i];
@@ -430,7 +437,7 @@ int xxm_render(XXPlayer *p, int16_t *out, int n){
                     int L = xf_len(); double w = (double)(c->xf - 1) / L; gnew = 1.0;
                     { static int md = -1; if (md < 0) { const char *e = getenv("XMMODE"); md = e ? atoi(e) : 0; } if (md == 1) { w = 1; gnew = 0; } else if (md == 2) { w = 0; gnew = 1; } }
                     const XSmp *om = &s->xsmp[c->osmpi]; int oon = 1, en = 0;
-                    if (!solo_skip) { double v = read_smp(om, c->opos, &en); if (!en) { pan_add(v * c->ofvol * w, c->oopan, tl, tr); cs[i] += v * c->ofvol * w; } }
+                    if (!solo_skip) { double v = read_smp(om, c->opos, &en); if (!en) { if (sn) sv[xxm_stem_idx(i, s->nch, sn)] += v * c->ofvol * w; pan_add(v * c->ofvol * w, c->oopan, tl, tr); cs[i] += v * c->ofvol * w; } }
                     adv_pos(om, &c->opos, &c->odir, c->ostep, &oon); c->xf--;
                 }
                 if (!c->on || c->smpi < 0) continue;
@@ -439,7 +446,7 @@ int xxm_render(XXPlayer *p, int16_t *out, int n){
                 if (!solo_skip) { int en = 0; double v = read_smp(m, c->pos, &en); if (en) { c->on = 0; continue; }
                     double rf = p->tklen > 0 ? (double)(p->tkpos + 1) / p->tklen : 1.0; if (rf > 1) rf = 1;
                     double vol = c->vprev + (c->fvol - c->vprev) * rf;
-                    pan_add(v * vol * gnew, (int)(c->pprev + (c->opan - c->pprev) * rf + 0.5), tl, tr); cs[i] += v * vol * gnew; }
+                    if (sn) sv[xxm_stem_idx(i, s->nch, sn)] += v * vol * gnew; pan_add(v * vol * gnew, (int)(c->pprev + (c->opan - c->pprev) * rf + 0.5), tl, tr); cs[i] += v * vol * gnew; }
                 adv_pos(m, &c->pos, &c->dir, c->step, &c->on);
             }
             if (p->edl) {                          /* echo DSP: output = dry * (1 - mix) + delayed * mix; the delay line is fed with the dry + feedback mix */
@@ -454,6 +461,7 @@ int xxm_render(XXPlayer *p, int16_t *out, int n){
             }
             p->tkpos++;
             if (p->scb) { unsigned w = p->scn & (unsigned)(p->scl - 1); for (int i = 0; i < s->nch; i++) p->scb[(size_t)i * p->scl + w] = (float)(cs[i] * master * 2.0); p->scn++; }
+            if (sn) { unsigned w = xxm_stem_w; for (int i = 0; i < 12; i++) xxm_stem_ring[i][w & (XXM_STEMN - 1)] = (float)(sv[i] * master); __atomic_store_n(&xxm_stem_w, w + 1, __ATOMIC_RELEASE); }
             l *= master * 32767; r *= master * 32767;
             out[(done + f) * 2]     = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
             out[(done + f) * 2 + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);

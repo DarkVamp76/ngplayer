@@ -67,6 +67,7 @@ static const col WARN = { 1.0f, 0.45f, 0.35f, 1 };
 #endif
 #define RING 8192
 static int g_rate = 44100;
+static int g_surr_off;                 /* Apple TV: the user switched the automatic surround off (kept in settings.ini) */
 static SDL_AudioDeviceID g_dev;
 static Song *g_song;
 static int g_paused, g_ended;
@@ -118,12 +119,14 @@ static volatile int g_hold; static Uint32 g_hold_t;
 #define g_hold 0
 #endif
 
+extern volatile int xxm_stem_n, xxm_stem_rest;                      /* xm_replay.c: the 3D test */
 static void audio_cb(void *ud, Uint8 *stream, int len) {
     (void)ud;
     int16_t *o = (int16_t *)stream;
     int n = len / 4;
     if (!g_song || g_paused || g_ended || g_hold) { if (g_song) song_midi_idle(g_song); memset(stream, 0, (size_t)len); g_resync = 1; return; }
-    int done = 0, hwmute = song_is_midi(g_song) && midi_hardware_on();
+    if (xxm_stem_n) song_stem_attach(g_song);                 /* the 3D test: this is the instance that is heard */
+    int done = 0, hwmute = (song_is_midi(g_song) && midi_hardware_on()) || song_stem_active(g_song);          /* (surround: the stereo mix feeds the pictures only) */
     while (done < n) {
         int k = n - done < 32 ? n - done : 32;
         int got = song_render(g_song, o + done * 2, k);
@@ -1662,6 +1665,25 @@ static float g_ap_x, g_ap_y, g_ap_r; static int g_ap_seen;
 #if TARGET_OS_IPHONE
 static void ma_show(int on);
 /* Two round buttons for the iPhone / iPad (no menu bar, no keyboard shortcut): 0 = open files from the device (the document picker), 1 = enter a Mod Archive ID */
+#if !TARGET_OS_TV
+static void spatial_cycle(void); extern volatile int xxm_stem_n; int ios_spatial_active(void);
+static void draw_surround_btn(float cx, float cy, float r) {          /* four small speakers round a centre point; lit while the 3D mixer is on */
+    int hv = hit(cx - r, cy - r, 2 * r, 2 * r), on = ios_spatial_active();
+    rrect(cx - r, cy - r, 2 * r, 2 * r, r, on ? alpha(VC[0], 0.35f) : C(0.13f, 0.18f, 0.28f, hv ? 1.0f : 0.92f));
+    col c = on ? VC[0] : (hv ? TXT : DIM);
+    for (int k = 0; k < 4; k++) {                                   /* four speakers (box + cone) facing the middle, three small wave dots in front of each, a listener dot in the centre */
+        float dx = k == 0 ? 0.0f : k == 1 ? 1.0f : k == 2 ? 0.0f : -1.0f, dy = k == 0 ? -1.0f : k == 1 ? 0.0f : k == 2 ? 1.0f : 0.0f, px = -dy, py = dx;
+#define SP(a, b) cx + r * ((a) * dx + (b) * px), cy + r * ((a) * dy + (b) * py)
+        float bo = 0.90f, bi = 0.74f, co = 0.56f;
+        tri(SP(bo, -0.15f), SP(bo, 0.15f), SP(bi, 0.15f), c); tri(SP(bo, -0.15f), SP(bi, 0.15f), SP(bi, -0.15f), c);                     /* the box */
+        tri(SP(bi, -0.15f), SP(bi, 0.15f), SP(co, 0.34f), c); tri(SP(bi, -0.15f), SP(co, 0.34f), SP(co, -0.34f), c);                       /* the cone */
+        for (int w = -1; w <= 1; w++) { float a = w == 0 ? 0.40f : 0.36f, b = w * 0.25f; rrect(cx + r * (a * dx + b * px) - r * 0.055f, cy + r * (a * dy + b * py) - r * 0.055f, r * 0.11f, r * 0.11f, r * 0.055f, c); }
+#undef SP
+    }
+    rrect(cx - r * 0.10f, cy - r * 0.10f, r * 0.20f, r * 0.20f, r * 0.10f, c);
+    if (clicked(cx - r - 4, cy - r - 4, 2 * r + 8, 2 * r + 8)) { click = 0; spatial_cycle(); }
+}
+#endif
 static void draw_import_btn(float cx, float cy, float r, int kind) {
     int hv = hit(cx - r, cy - r, 2 * r, 2 * r);
     rrect(cx - r, cy - r, 2 * r, 2 * r, r, C(0.13f, 0.18f, 0.28f, hv ? 1.0f : 0.92f));
@@ -1989,7 +2011,7 @@ static float chips_width(float h) {                       /* Breite des Chipbere
     if (!g_song) return 0;
     return chips_width_k(chip_kind(), h);
 }
-static struct { gfx_tex *tex; float x, y, w, h, b; } c3_top;
+static struct { gfx_tex *tex; float x, y, w, h, b, ox, oy; } c3_top;      /* ox / oy: the page / card offset (g_ox, g_oy) at the time it was put aside: the flush runs when they are 0 again */
 static int chip_swing;                                  /* set while the Info page draws its card: the swinging picture instead of the turning one */
 static void draw_chip_k(int k, float x, float y, float h, float beat) {
     float cw = chips_width_k(k, h), sc = 1.0f + 0.07f * beat;
@@ -2007,7 +2029,7 @@ static void draw_chip_k(int k, float x, float y, float h, float beat) {
         float b = 1.0f + 0.30f * beat, qx = xx, qy = yy + hh * 0.57f - hh * 0.56f, qw = cw * sc, qh = hh * 1.12f;
         if (chip_swing) tex_quad(c3_texture_swing(k - 1), qx, qy, qw, qh, C(b, b, b, 1));
         else {                                            /* the header card: a larger picture around the same card, drawn later on top of everything (chip_top_flush) */
-            c3_top.tex = c3_texture(k - 1); c3_top.b = b;
+            c3_top.tex = c3_texture(k - 1); c3_top.b = b; c3_top.ox = GFX_OX; c3_top.oy = GFX_OY;
             c3_top.x = qx - qw * (C3_OVER - 1) / 2; c3_top.y = qy - qh * (C3_OVER - 1) / 2; c3_top.w = qw * C3_OVER; c3_top.h = qh * C3_OVER;
         }
     }
@@ -2015,7 +2037,7 @@ static void draw_chip_k(int k, float x, float y, float h, float beat) {
 static void chip_top_flush(void) {                       /* the turning card of the header, the topmost layer of the frame */
     if (!c3_top.tex) return;
     flush();
-    tex_quad(c3_top.tex, c3_top.x, c3_top.y, c3_top.w, c3_top.h, C(c3_top.b, c3_top.b, c3_top.b, 1));
+    tex_quad(c3_top.tex, c3_top.x + c3_top.ox - GFX_OX, c3_top.y + c3_top.oy - GFX_OY, c3_top.w, c3_top.h, C(c3_top.b, c3_top.b, c3_top.b, 1));
     flush();
     c3_top.tex = NULL;
 }
@@ -2461,6 +2483,19 @@ static void tv_dice(void) {                 /* Apple TV, Select: always draw a n
     if (ma_busy()) { if (ma_loading()) { snprintf(toast_txt, sizeof toast_txt, "Still loading ..."); toast_t = 1.5f; } return; }
     rand_fail_t = 0; snprintf(toast_txt, sizeof toast_txt, "Drawing a random module ..."); toast_t = 2.5f; ma_random();
 }
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+static void t3d_toast(const char *t) { snprintf(toast_txt, sizeof toast_txt, "%s", t); toast_t = 2.2f; }
+int ios_spatial_active(void); void ios_spatial_start(int n, int rate); void ios_spatial_stop(void);
+static int g_sp7;                      /* XM: 0 = 5 voices, 1 = 7 (with the ceiling); changed with four fingers */
+static void spatial_cycle(void) {      /* the Surround button: on / off (MOD: 4 voices FL FR RL RR; XM: 5 voices FL C FR RL RR, or 7 with ceiling L R) */
+    const char *f = g_song ? song_format(g_song) : ""; int ism = !strcmp(f, "MOD"), isx = 0; { static const char *const ok[] = { "XM", "DBM", "MDL", "IT", "OKT", "DTM", "S3M", "STM", "669", "ULT", "PTM", "MTM", "FAR", "PSM", "AMF", "DSM", "MED", "SFX" }; for (unsigned k = 0; k < sizeof ok / sizeof *ok; k++) if (!strcmp(f, ok[k])) isx = 1; }
+    if (ios_spatial_active()) { ios_spatial_stop(); t3d_toast("Surround: off"); return; }
+    if (!ism && !isx) { t3d_toast("Surround: for tracker modules (MOD, XM, S3M, IT ...)"); return; }
+    int want = ism ? 4 : g_sp7 ? 7 : 5;
+    ios_spatial_start(want, g_rate);
+    if (ios_spatial_active()) t3d_toast(want == 4 ? "Surround: 4 voices (FL FR RL RR)" : want == 5 ? "Surround: 5 voices (FL C FR RL RR)" : "Surround: 7 voices (+ ceiling L R)"); else t3d_toast("Surround: the audio engine did not start");
+}
+#endif
 #if defined(__APPLE__) && TARGET_OS_TV
 /* ---- Apple TV: favorites and the context menu (Select held) ---------------------------------------------------------------------------------------------------
  * Favorites are Mod Archive modules: "id<TAB>title" per line in favorites.txt next to settings.ini. The left list shows either the loaded modules or the favorites.
@@ -2468,8 +2503,8 @@ static void tv_dice(void) {                 /* Apple TV, Select: always draw a n
 static int settings_path(char *out, size_t n, int mkdir_p);
 static void ma_start_id(int id);
 static int tv_fav_mode, tv_fav_sel;                       /* 1 = the left list shows the favorites; the selected row there */
-static int tv_ctx_open, tv_ctx_sel, tv_ctx_n, tv_ctx_it[6]; static Uint32 tv_ctx_t;
-enum { TVC_FAVADD = 1, TVC_FAVDEL, TVC_SHOWFAV, TVC_SHOWLIST, TVC_REMOVE, TVC_CANCEL };
+static int tv_ctx_open, tv_ctx_sel, tv_ctx_n, tv_ctx_it[12]; static Uint32 tv_ctx_t;
+enum { TVC_FAVADD = 1, TVC_FAVDEL, TVC_SHOWFAV, TVC_SHOWLIST, TVC_REMOVE, TVC_CANCEL, TVC_ATMOS };
 static void tv_toast(const char *t) { snprintf(toast_txt, sizeof toast_txt, "%s", t); toast_t = 1.8f; }
 static void tv_fav_play(void) {                                     /* Select (short) in the favorites list: load the selected one (a module that is loaded already just plays) */
     if (tv_fav_sel < 0 || tv_fav_sel >= g_nfav) return;
@@ -2478,14 +2513,27 @@ static void tv_fav_play(void) {                                     /* Select (s
     if (ma_busy()) { tv_toast("Still loading ..."); return; }
     tv_toast("Loading the favorite ..."); ma_start_id(id);
 }
+int ios_atmos_active(void); int ios_atmos_start(int mod, int rate); void ios_atmos_stop(void); int ios_atmos_max_channels(void);
+extern volatile int xxm_stem_n;
+static void tv_toast(const char *t);
 static void tv_ctx_show(void) {                                      /* build the menu for the module / favorite in focus */
     tv_ctx_n = 0; int curid = !tv_fav_mode && cur >= 0 && cur < npl ? pl[cur].ma_id : 0;
     if (!tv_fav_mode && curid > 0) tv_ctx_it[tv_ctx_n++] = fav_find(curid) >= 0 ? TVC_FAVDEL : TVC_FAVADD;
     if (tv_fav_mode && g_nfav > 0) tv_ctx_it[tv_ctx_n++] = TVC_FAVDEL;
     tv_ctx_it[tv_ctx_n++] = tv_fav_mode ? TVC_SHOWLIST : TVC_SHOWFAV;
     if (!tv_fav_mode && cur >= 0) tv_ctx_it[tv_ctx_n++] = TVC_REMOVE;
+    if (ios_atmos_active() || ios_atmos_max_channels() >= 6) tv_ctx_it[tv_ctx_n++] = TVC_ATMOS;           /* stereo <-> surround (only when the Apple TV is set up for more than stereo) */
     tv_ctx_it[tv_ctx_n++] = TVC_CANCEL;
     tv_ctx_open = 1; tv_ctx_sel = 0; tv_ctx_t = SDL_GetTicks();
+}
+static const char *tv_surr_fmt_ok(void) { const char *f = g_song ? song_format(g_song) : ""; static const char *const ok[] = { "MOD", "XM", "DBM", "MDL", "IT", "OKT", "DTM", "S3M", "STM", "669", "ULT", "PTM", "MTM", "FAR", "PSM", "AMF", "DSM", "MED", "SFX" }; for (unsigned k = 0; k < sizeof ok / sizeof *ok; k++) if (!strcmp(f, ok[k])) return f; return NULL; }
+static void tv_surr_try(int user) {   /* starts the surround output when the module has voices to place and the Apple TV gives more than stereo (user = 1: say why not) */
+    const char *f = tv_surr_fmt_ok();
+    if (!f) { if (user) tv_toast("Surround: for tracker modules (MOD, XM, S3M, IT ...)"); return; }
+    if (ios_atmos_max_channels() < 6) { if (user) tv_toast("Surround: the Apple TV audio format is stereo (see Settings, Video and Audio)"); return; }
+    int n = ios_atmos_start(!strcmp(f, "MOD"), g_rate);
+    if (n) { char b[64]; snprintf(b, sizeof b, "Surround on: %d positions", n); tv_toast(b); }
+    else if (user) tv_toast("Surround: no multichannel output");
 }
 static void tv_ctx_act(void) {
     int a = tv_ctx_it[tv_ctx_sel]; tv_ctx_open = 0; tv_ctx_t = SDL_GetTicks();
@@ -2498,6 +2546,10 @@ static void tv_ctx_act(void) {
     case TVC_SHOWFAV: tv_fav_mode = 1; if (tv_fav_sel >= g_nfav) tv_fav_sel = 0; break;
     case TVC_SHOWLIST: tv_fav_mode = 0; break;
     case TVC_REMOVE: if (cur >= 0) { pl_remove(cur); tv_toast("Removed from the list"); } break;
+    case TVC_ATMOS: {      /* the voices of the module on the speakers (Atmos bed: 11 positions incl. the height channels; MOD: 4 voices): on / off; on is the default when the Apple TV is set up for more than stereo */
+        if (ios_atmos_active()) { ios_atmos_stop(); g_surr_off = 1; settings_save(); tv_toast("Stereo"); break; }
+        g_surr_off = 0; settings_save(); tv_surr_try(1);
+        break; }
     default: break;
     }
 }
@@ -3289,14 +3341,14 @@ static void draw_playlist_tv(float x, float y, float w, float h) {
 
 static void tv_ctx_draw(float W, float H) {                                  /* the menu (Select held): a panel in the middle, the chosen row marked */
     if (!tv_ctx_open) return;
-    static const char *const nm[7] = { "", "Add to favorites", "Remove from favorites", "Show favorites", "Show the loaded modules", "Remove from the list", "Cancel" };
+    static const char *const nm[8] = { "", "Add to favorites", "Remove from favorites", "Show favorites", "Show the loaded modules", "Remove from the list", "Cancel", "" };
     float rh = 54, pw = 560, ph = 24 + (float)tv_ctx_n * rh + 24, px = (W - pw) / 2, py = (H - ph) / 2;
     rect(0, 0, W, H, alpha(BG0, 0.55f));
     rrect(px - 1, py - 1, pw + 2, ph + 2, 15, alpha(EDGE, 0.9f)); rrect(px, py, pw, ph, 14, CARDHI);
     for (int j = 0; j < tv_ctx_n; j++) {
         float yy = py + 24 + (float)j * rh;
         if (j == tv_ctx_sel) rrect(px + 10, yy, pw - 20, rh - 6, 9, alpha(VC[0], 0.30f));
-        text(px + 34, yy + (rh - 6 - 22) / 2, 22, tv_ctx_it[j] == TVC_REMOVE ? (j == tv_ctx_sel ? WARN : alpha(WARN, 0.8f)) : (j == tv_ctx_sel ? TXT : DIM), nm[tv_ctx_it[j]]);
+        text(px + 34, yy + (rh - 6 - 22) / 2, 22, tv_ctx_it[j] == TVC_REMOVE ? (j == tv_ctx_sel ? WARN : alpha(WARN, 0.8f)) : (j == tv_ctx_sel ? TXT : DIM), tv_ctx_it[j] == TVC_ATMOS ? (ios_atmos_active() ? "Switch to stereo" : "Switch to surround") : nm[tv_ctx_it[j]]);
     }
 }
 #endif
@@ -3570,6 +3622,9 @@ static void draw_ui(double t) {
                 click = 0;
             }
         }
+#if defined(__APPLE__) && TARGET_OS_IPHONE && !TARGET_OS_TV
+        draw_surround_btn(bx + bw - 34, cy, 17);                  /* sideways: the Surround button at the right end of the bar (no volume slider on iOS) */
+#endif
         float vx = bx + bw - 250, vw = 200;
         const float sgx = vx - 44 - 16 - 96;              /* the Setup button (Linux): left of the VOL label */
         float hmax = ((NG_HWMIDI ? sgx - 12 : vx - 56)) - (bx + 190);        /* free room for the hints, left of the VOL label (and the Setup button) */
@@ -3755,10 +3810,11 @@ static void draw_ui_portrait(float W, float H) {
             snprintf(sub, sizeof sub, TAGLINE);
         }
         float tmax = aw - 32 - 96 - (g_song ? 30 : 0);
+        float kcard = fminf(fmaxf(aw / 410.0f, 1.0f), 1.6f);               /* the sound card grows with the width (see below): the room kept for it grows with it (Apple TV: a title of medium length ran under the model) */
         float tsize = 19;
         char t2[160] = "";                                                         /* the second line of a long title (portrait layout: phones, narrow windows) */
-        if (text_width(title, 19) > tmax - 70) {                      /* a long title leaves no room for the sound card next to the time: two lines, a little smaller and narrower */
-            float wmax = tmax - 80, ts2 = 16, best = 1e9f;
+        if (text_width(title, 19) > tmax - 70 * kcard) {                      /* a long title leaves no room for the sound card next to the time: two lines, a little smaller and narrower */
+            float wmax = tmax - 80 * kcard, ts2 = 16, best = 1e9f;
             int n = (int)strlen(title), cut = -1;
             for (int i = 1; i < n; i++) if (title[i] == ' ') {                  /* the break after which the longer line is the shortest (balanced lines), both lines fit */
                 char tmp[160]; memcpy(tmp, title, (size_t)i); tmp[i] = 0;
@@ -3833,7 +3889,7 @@ static void draw_ui_portrait(float W, float H) {
     if ((g_song && song_channels(g_song) >= 36 && !NG_TV) || avail - oh - M < 150) { novis = 1; oh = avail; }       /* 36 voices or more: always only the channels */
     if (oh < 40) oh = 40;
 #if defined(__APPLE__) && TARGET_OS_IPHONE
-    if (oh < 112 && !g_duo) oh = 112;                 /* room for the AirPlay button and the two buttons below it */
+    if (oh < 146 && !g_duo) oh = 146;                 /* room for the AirPlay button and the three buttons below it (open, import, surround) */
 #endif
     view_update();
     overview_update((float)g_dt);
@@ -3848,6 +3904,9 @@ static void draw_ui_portrait(float W, float H) {
 #if TARGET_OS_IPHONE
         draw_import_btn(M + aw - 24, cy0 + 60, 14, 0);       /* below the AirPlay button: open files, Mod Archive ID */
         draw_import_btn(M + aw - 24, cy0 + 94, 14, 1);
+#if !TARGET_OS_TV
+        draw_surround_btn(M + aw - 24, cy0 + 128, 14);
+#endif
 #endif
         }
 #else
@@ -3973,6 +4032,7 @@ static void settings_load(void) {
         else if (sscanf(line, "orb=%d", &v) == 1) g_vmode = v != 0;                  /* older settings files */
         else if (sscanf(line, "view=%d", &v) == 1 && v >= 0 && v < NVIEW) g_vmode = v;
         else if (sscanf(line, "midi_hw=%d", &v) == 1) g_midi_hw = v != 0;
+        else if (sscanf(line, "surround_off=%d", &v) == 1) g_surr_off = v != 0;
 #ifdef NG_HWMIDI_WIN
         else if (sscanf(line, "midi_stream=%d", &v) == 1) midi_hw_stream_set(v);
 #endif
@@ -4089,6 +4149,7 @@ static void settings_save(void) {
     }
     fprintf(f, "window_w=%d\nwindow_h=%d\nwindow_x=%d\nwindow_y=%d\nview=%d\nrandom=%d\nrepeat=%d\nmidi_hw=%d\n", g_win_w, g_win_h, g_win_x, g_win_y, g_vmode, g_rand ? 1 : 0, g_rpt, g_midi_hw);
     if (g_set_dev[0]) fprintf(f, "midi_dev=%s\n", g_set_dev);
+    if (g_surr_off) fprintf(f, "surround_off=1\n");
 #ifdef NG_HWMIDI_WIN
     fprintf(f, "midi_stream=%d\n", midi_hw_stream_get() ? 1 : 0);
 #endif
@@ -5075,8 +5136,6 @@ static void mac_media_sync(void) {
     }
 }
 #endif
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-#endif
 #ifndef __EMSCRIPTEN__
 /* The Mod Archive ID in a link: .../player/#160140 (also #ma=160140 / #id=160140), .../m/160140 or ngplayer://160140. 0 = not a link of ours. */
 __attribute__((unused)) static int url_ma_id(const char *u) {
@@ -5104,6 +5163,8 @@ static void iter(void) {
         int pass = !tv_ctx_open;
         if (SDL_GetTicks() - tv_ctx_t > 600) { SDL_SetHint(SDL_HINT_APPLE_TV_CONTROLLER_UI_EVENTS, pass ? "1" : "0"); }
         SDL_SetHint("NG_TV_MENU_TO_SYSTEM", pass ? "1" : "0");
+        { static Uint32 sa_t; static int sa_tries; static const void *sa_song; if (g_song != sa_song) { sa_song = g_song; sa_tries = 0; }
+          if (SDL_GetTicks() - sa_t > 2000) { sa_t = SDL_GetTicks(); if (!g_surr_off && g_song && !g_paused && !ios_atmos_active() && !tv_ctx_open && sa_tries < 3) { sa_tries++; tv_surr_try(0); } } }      /* the Apple TV is set up for more than stereo: the surround output starts by itself (the menu switches it off for good) */
         if (getenv("NGPLAYER_TEST_TVCTX")) { static int o; if (!o && SDL_GetTicks() > 3000) { o = 1; if (getenv("NGPLAYER_TEST_TVFAV")) { tv_fav_mode = 1; if (!g_nfav) { g_fav[0].id = 192184; snprintf(g_fav[0].title, 96, "Unknown World"); g_fav[1].id = 160140; snprintf(g_fav[1].title, 96, "UnreaL ][ / PM"); g_nfav = 2; } } tv_ctx_show(); } }      /* test hook: the menu (and the favorites list) */
     }
 #endif      /* test hook: the Mod Archive tab of the list */
@@ -5118,6 +5179,11 @@ static void iter(void) {
 #if defined(__APPLE__) && TARGET_OS_IPHONE
             case SDL_APP_WILLENTERBACKGROUND: case SDL_APP_DIDENTERBACKGROUND: g_bg = 1; break;
             case SDL_APP_DIDENTERFOREGROUND: g_bg = 0; ios_audio_longform(); break;
+#if !TARGET_OS_TV
+            case SDL_FINGERDOWN:        /* 3D test: the Surround button is on the card (on / off); four fingers = XM 5 / 7 voices */
+                if (SDL_GetNumTouchFingers(e.tfinger.touchId) == 4) { g_sp7 = !g_sp7; if (ios_spatial_active() && xxm_stem_n != 4) { ios_spatial_stop(); spatial_cycle(); } else t3d_toast(g_sp7 ? "Surround (XM): 7 voices with ceiling" : "Surround (XM): 5 voices"); }
+                break;
+#endif
 #endif
             case SDL_MOUSEBUTTONDOWN:
                 if (e.button.button == SDL_BUTTON_RIGHT) { rclick = 1; rclickx = (int)e.button.x; rclicky = (int)e.button.y; }
