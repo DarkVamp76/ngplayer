@@ -54,6 +54,7 @@ windows-zip: build/win/ngplayer.exe
 	rm -rf build/win/zip && mkdir -p build/win/zip/ngPlayer dist
 	cp build/win/ngplayer.exe build/win/SDL2.dll assets/soundfont/GeneralUser-GS.sf2 assets/soundfont/LICENSE-GeneralUser-GS.txt build/win/zip/ngPlayer/
 	cp LICENSE build/win/zip/ngPlayer/LICENSE.txt
+	@if [ -f build/win/midi2/ngplayer_midi2.dll ]; then cp build/win/midi2/ngplayer_midi2.dll build/win/zip/ngPlayer/; echo "with ngplayer_midi2.dll (Windows MIDI Services)"; fi
 	cp $(WIN_SDL)/../LICENSE.txt build/win/zip/ngPlayer/LICENSE-SDL2.txt
 	cd build/win/zip && rm -f ../../../dist/ngPlayer-$(VERSION)-windows-x64.zip && zip -qr9 ../../../dist/ngPlayer-$(VERSION)-windows-x64.zip ngPlayer
 

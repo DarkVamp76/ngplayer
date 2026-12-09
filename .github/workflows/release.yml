@@ -9,7 +9,42 @@ permissions:
   contents: write
 
 jobs:
+  # Windows MIDI Services: the C shim DLL (packaging/windows/midi2), built with MSVC; only our own DLL goes into the package
+  midi2:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the Windows MIDI Services SDK package (GitHub release of microsoft/MIDI)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force feed | Out-Null
+          gh release download inbox-preview-15 -R microsoft/MIDI -p 'Windows.Devices.Midi2.*.nupkg' -D feed
+          Get-ChildItem feed
+      - uses: nuget/setup-nuget@v2
+      - uses: microsoft/setup-msbuild@v2
+      - name: Restore
+        shell: pwsh
+        working-directory: packaging/windows/midi2
+        run: nuget restore packages.config -PackagesDirectory packages -Source "$env:GITHUB_WORKSPACE\feed;https://api.nuget.org/v3/index.json"
+      - name: Build
+        shell: pwsh
+        working-directory: packaging/windows/midi2
+        run: msbuild ngplayer_midi2.vcxproj /p:Configuration=Release /p:Platform=x64 /m
+      - name: Collect
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Get-ChildItem -Recurse packaging/windows/midi2 -Filter ngplayer_midi2.dll | ForEach-Object { Copy-Item $_.FullName out/ }
+          Get-ChildItem out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ngplayer-midi2-x64
+          path: out/
+
   appimage:
+    needs: midi2
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -19,6 +54,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y build-essential libsdl2-dev libgl1-mesa-dev libasound2-dev curl
       - name: AppImage bauen
         run: sh packaging/build-appimage.sh "${GITHUB_REF_NAME}"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ngplayer-midi2-x64
+          path: build/win/midi2
       - name: Windows ZIP bauen (MinGW-Cross-Build)
         run: |
           sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 zip
