@@ -156,6 +156,7 @@ void midi_hw_panic(MidiHw *h) {
 #include <unistd.h>
 #include <CoreMIDI/CoreMIDI.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <mach/mach_time.h>
 #endif
 
 typedef struct { double t; unsigned long seq; int len; unsigned char *p; } HwEv;
@@ -183,9 +184,17 @@ static double hw_now(void) {
     static LARGE_INTEGER f; LARGE_INTEGER c; if (!f.QuadPart) QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&c); return (double)c.QuadPart / (double)f.QuadPart;
 #else
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+    static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);        /* macOS: the host clock CoreMIDI time stamps use */
+    return (double)mach_absolute_time() * (double)tb.numer / (double)tb.denom * 1e-9;
 #endif
 }
+#ifndef NG_HWMIDI_WIN
+static MIDITimeStamp hw_host_ticks(double t) {                                      /* seconds of hw_now() -> CoreMIDI host time */
+    static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
+    return t <= 0 ? 0 : (MIDITimeStamp)(t * 1e9 * (double)tb.denom / (double)tb.numer);
+}
+#define HW_LEAD 0.015                                                                /* hand a message to CoreMIDI this long before its time: the driver sends it exactly then */
+#endif
 static void hw_lock(MidiHw *h) {
 #ifdef NG_HWMIDI_WIN
     EnterCriticalSection(&h->lock);
@@ -209,7 +218,7 @@ static void hw_wake(MidiHw *h) {
 }
 
 /* ---- the device: one message, now ---- */
-static void hw_out(MidiHw *h, const unsigned char *m, int len) {
+static void hw_out(MidiHw *h, const unsigned char *m, int len, double at) {
 #ifdef NG_HWMIDI_WIN
     if (len <= 3 && m[0] != 0xF0) {
         DWORD v = m[0] | (len > 1 ? (DWORD)m[1] << 8 : 0) | (len > 2 ? (DWORD)m[2] << 16 : 0);
@@ -235,7 +244,7 @@ static void hw_out(MidiHw *h, const unsigned char *m, int len) {
     Byte buf[1024 + 256]; MIDIPacketList *pl = (MIDIPacketList *)buf; void *big = NULL;
     if (len > 1024) { big = malloc((size_t)len + 256); if (!big) return; pl = (MIDIPacketList *)big; }
     MIDIPacket *pk = MIDIPacketListInit(pl);
-    pk = MIDIPacketListAdd(pl, big ? (size_t)len + 256 : sizeof buf, pk, 0, (ByteCount)len, m);
+    pk = MIDIPacketListAdd(pl, big ? (size_t)len + 256 : sizeof buf, pk, at > hw_now() ? hw_host_ticks(at) : 0, (ByteCount)len, m);
     if (pk) MIDISend(h->port, h->dst, pl);
     free(big);
 #endif
@@ -248,7 +257,12 @@ static void *hw_thread(void *arg) {
         for (;;) {
             if (h->nq == 0) break;
             double dt = h->q[0].t - hw_now();
+#ifdef NG_HWMIDI_WIN
             if (dt <= 0.0003) break;
+#else
+            if (dt <= HW_LEAD) break;                                               /* CoreMIDI schedules it by its time stamp */
+            dt -= HW_LEAD;
+#endif
             hw_unlock(h);                                                           /* not yet: sleep until just before it, new (earlier) messages wake us */
             if (dt > 0.0015) {
 #ifdef NG_HWMIDI_WIN
@@ -272,7 +286,7 @@ static void *hw_thread(void *arg) {
         }
         HwEv e = h->q[0]; memmove(&h->q[0], &h->q[1], (size_t)(h->nq - 1) * sizeof *h->q); h->nq--;
         hw_unlock(h);
-        hw_out(h, e.p, e.len); free(e.p);
+        hw_out(h, e.p, e.len, e.t); free(e.p);
     }
     return NULL;
 }
@@ -366,6 +380,9 @@ int midi_hw_activity(const MidiHw *h, double window) {
 void midi_hw_drop(MidiHw *h) {
     if (!h) return;
     hw_lock(h); for (int i = 0; i < h->nq; i++) free(h->q[i].p); h->nq = 0; hw_unlock(h);
+#ifdef NG_HWMIDI_MAC
+    MIDIFlushOutput(h->dst);                                                         /* what CoreMIDI already holds goes too */
+#endif
 }
 void midi_hw_panic(MidiHw *h) {
     if (!h) return;
