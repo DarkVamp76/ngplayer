@@ -48,6 +48,8 @@ Source: "{#SrcDir}\ngplayer.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SrcDir}\SDL2.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SrcDir}\GeneralUser-GS.sf2"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SrcDir}\*.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SrcDir}\ngplayer_midi2.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#SrcDir}\Windows.Devices.Midi2.*"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{autoprograms}\ngPlayer"; Filename: "{app}\ngplayer.exe"

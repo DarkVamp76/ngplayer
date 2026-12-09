@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 jobs:
-  # Windows MIDI Services: the C shim DLL (packaging/windows/midi2), built with MSVC; only our own DLL goes into the package
+  # Windows MIDI Services: the C shim DLL (packaging/windows/midi2), built with MSVC; our DLL and Microsoft's projection DLL go into the package
   midi2:
     runs-on: windows-2022
     steps:
@@ -34,9 +34,14 @@ jobs:
         run: msbuild ngplayer_midi2.vcxproj /p:Configuration=Release /p:Platform=x64 /m
       - name: Collect
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
           Get-ChildItem -Recurse packaging/windows/midi2 -Filter ngplayer_midi2.dll | ForEach-Object { Copy-Item $_.FullName out/ }
+          # Microsoft's projection DLL (+ its resource index) from the SDK package, MIT licensed, next to ours (the system copy comes with Windows only in 2027)
+          Get-ChildItem -Recurse packaging/windows/midi2/packages/Windows.Devices.Midi2.* -Include Windows.Devices.Midi2.dll,Windows.Devices.Midi2.pri | Where-Object { $_.FullName -match 'win-x64|x64' } | ForEach-Object { Copy-Item $_.FullName out/ }
+          gh api repos/microsoft/MIDI/contents/LICENSE -H "Accept: application/vnd.github.raw" > out/LICENSE-WindowsMIDIServices.txt
           Get-ChildItem out
       - uses: actions/upload-artifact@v4
         with:
