@@ -1,0 +1,42 @@
+name: midi2-shim
+# Builds ngplayer_midi2.dll (the C interface to Windows MIDI Services, see packaging/windows/midi2) with MSVC and keeps it as an artifact.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'packaging/windows/midi2/**'
+      - '.github/workflows/midi2-shim.yml'
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the Windows MIDI Services SDK package (GitHub release of microsoft/MIDI)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force feed | Out-Null
+          gh release download inbox-preview-15 -R microsoft/MIDI -p 'Windows.Devices.Midi2.*.nupkg' -D feed
+          Get-ChildItem feed
+      - uses: nuget/setup-nuget@v2
+      - uses: microsoft/setup-msbuild@v2
+      - name: Restore
+        shell: pwsh
+        working-directory: packaging/windows/midi2
+        run: nuget restore packages.config -PackagesDirectory packages -Source "$env:GITHUB_WORKSPACE\feed;https://api.nuget.org/v3/index.json"
+      - name: Build
+        shell: pwsh
+        working-directory: packaging/windows/midi2
+        run: msbuild ngplayer_midi2.vcxproj /p:Configuration=Release /p:Platform=x64 /m
+      - name: Collect
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Get-ChildItem -Recurse packaging/windows/midi2 -Filter ngplayer_midi2.dll | ForEach-Object { Copy-Item $_.FullName out/ }
+          Copy-Item packaging/windows/midi2/packages/Windows.Devices.Midi2.*/runtimes/win-x64/native/Windows.Devices.Midi2.dll out/ -ErrorAction SilentlyContinue
+          Get-ChildItem out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ngplayer-midi2-x64
+          path: out/
