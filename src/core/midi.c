@@ -550,7 +550,7 @@ int midi_output_ports(MidiOutPort *out, int max) {
 #if NG_HWMIDI
     MidiPort *tmp = (MidiPort *)calloc((size_t)max, sizeof *tmp); if (!tmp) return 0;
     int n = midi_hw_list(tmp, max);
-    for (int i = 0; i < n; i++) { memcpy(out[i].id, tmp[i].id, sizeof out[i].id); memcpy(out[i].client, tmp[i].client, sizeof out[i].client); memcpy(out[i].label, tmp[i].label, sizeof out[i].label); out[i].hw = tmp[i].hw; }
+    for (int i = 0; i < n; i++) { memcpy(out[i].id, tmp[i].id, sizeof out[i].id); memcpy(out[i].client, tmp[i].client, sizeof out[i].client); memcpy(out[i].label, tmp[i].label, sizeof out[i].label); out[i].hw = tmp[i].hw; snprintf(out[i].key, sizeof out[i].key, "%s", tmp[i].key[0] ? tmp[i].key : tmp[i].client); }
     free(tmp); return n;
 #else
     (void)out; (void)max; return 0;
