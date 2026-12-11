@@ -2445,6 +2445,8 @@ static void ml_set(const char *key, const char *name) {          /* an empty nam
     for (int i = 0; i < ml_n; i++) fprintf(f, "%s\t%s\n", ml_tab[i].key, ml_tab[i].name);
     fclose(f);
 }
+static void ms_edit_begin(int port) { if (port < 0 || port >= ms_n) return; ms_edit = port; const char *c = ml_get(ms_port[port].key); snprintf(ms_buf, sizeof ms_buf, "%s", c ? c : ""); SDL_StartTextInput(); }
+static int ms_ctx = -1; static float ms_ctx_x, ms_ctx_y;        /* the right-click menu ("Rename") of a port line */
 static void ms_edit_end(int save) {
     if (ms_edit >= 0 && ms_edit < ms_n && save) { char t[48]; snprintf(t, sizeof t, "%s", ms_buf); int a = 0; while (t[a] == ' ') a++; int b = (int)strlen(t); while (b > a && t[b - 1] == ' ') b--; t[b] = 0; ml_set(ms_port[ms_edit].key, t + a); }
     ms_edit = -1; SDL_StopTextInput();
@@ -2551,6 +2553,7 @@ static int ms_row_at(float cx, float cy) {        /* the line under a point, -1 
 static void midi_setup_click(float cx, float cy) {  /* a click or tap while the window is open: a line chooses, outside closes */
     float x, y, w, h, rh; ms_geom(&x, &y, &w, &h, &rh);
     if (ms_edit >= 0) { ms_edit_end(1); return; }
+    if (ms_ctx >= 0) { int r = ms_ctx; ms_ctx = -1; if (cx >= ms_ctx_x && cx < ms_ctx_x + 130 && cy >= ms_ctx_y && cy < ms_ctx_y + 36) { ms_sel = r + 1; ms_edit_begin(r); } return; }
     if (cx < x || cx >= x + w || cy < y || cy >= y + h) { ms_open = 0; return; }
     if (cx >= x + w - 52 && cx < x + w - 14 && cy >= y + 14 && cy < y + 50) { ms_open = 0; return; }       /* the x */
 #ifdef NG_HWMIDI_WIN
@@ -2561,11 +2564,17 @@ static void midi_setup_click(float cx, float cy) {  /* a click or tap while the 
 #endif
     int r = ms_row_at(cx, cy); if (r >= 0) midi_apply(r);
 }
+static void midi_setup_rclick(float cx, float cy) {  /* right click / long press on a port line: the menu with "Rename" */
+    if (ms_edit >= 0) return;
+    int r = ms_row_at(cx, cy);
+    if (r >= 1 && r <= ms_n) { ms_ctx = r - 1; ms_ctx_x = cx; ms_ctx_y = cy; ms_sel = r; } else ms_ctx = -1;
+}
 static void midi_setup_key(const SDL_KeyboardEvent *k) {
     int rows = 1 + ms_n;
 #ifdef _WIN32
     rows += 3;                                                                       /* + the three surround lines */
 #endif
+    if (ms_ctx >= 0) { ms_ctx = -1; if (k->keysym.sym == SDLK_ESCAPE) return; }
     if (ms_edit >= 0) {                                                              /* renaming a port */
         switch (k->keysym.sym) {
         case SDLK_RETURN: case SDLK_KP_ENTER: ms_edit_end(1); break;
@@ -2576,7 +2585,7 @@ static void midi_setup_key(const SDL_KeyboardEvent *k) {
         return;
     }
     switch (k->keysym.sym) {
-    case SDLK_F2: if (ms_sel >= 1 && ms_sel <= ms_n) { ms_edit = ms_sel - 1; const char *c = ml_get(ms_port[ms_edit].key); snprintf(ms_buf, sizeof ms_buf, "%s", c ? c : ""); SDL_StartTextInput(); } break;
+    case SDLK_F2: if (ms_sel >= 1 && ms_sel <= ms_n) ms_edit_begin(ms_sel - 1); break;
     case SDLK_ESCAPE: case SDLK_m: ms_open = 0; break;
     case SDLK_UP: if (ms_sel > 0) ms_sel--; break;
     case SDLK_DOWN: if (ms_sel + 1 < rows) ms_sel++; break;
@@ -2661,6 +2670,13 @@ static void draw_midi_setup(void) {
         }
     }
 #endif
+    if (ms_ctx >= 0) {
+        float cx0 = ms_ctx_x, cy0 = ms_ctx_y; if (cx0 + 130 > view_w - 4) cx0 = view_w - 134; if (cy0 + 36 > view_h - 4) cy0 = view_h - 40; ms_ctx_x = cx0; ms_ctx_y = cy0;
+        int hv = hit(cx0, cy0, 130, 36);
+        rrect(cx0 - 1, cy0 - 1, 132, 38, 10, alpha(EDGE, 0.9f)); rrect(cx0, cy0, 130, 36, 9, BG1);
+        if (hv) rrect(cx0 + 3, cy0 + 3, 124, 30, 7, alpha(VC[0], 0.28f));
+        text(cx0 + 16, cy0 + 9, 16, hv ? TXT : DIM, "Rename");
+    }
     float fy = y + h - 30;
     if (g_conf_midi || g_conf_dev[0]) text(x + 24, fy - 18, 12, WARN, "your choice is also written to ngplayer.conf (midi_output / midi_device)");
     text(x + 24, fy, 12, FAINT, w < 520 ? "tap a line  \xb7  tap outside to close" : ms_edit >= 0 ? "type a name  \xb7  Enter keeps it (empty = the original name)  \xb7  Esc cancels" : "Click a line  \xb7  Up / Down + Enter  \xb7  F2 names a port  \xb7  R rescans  \xb7  M or Esc closes");
@@ -5658,6 +5674,7 @@ static void iter(void) {
             ctx_idx = -1; click = 0; lp_swallow = 1;
         }
         if (rclick && ctx_idx >= 0) ctx_idx = -1;
+        if (ms_open && rclick) { midi_setup_rclick(g_mobile ? mx : (float)rclickx, g_mobile ? my : (float)rclicky); rclick = 0; }
         if (ms_open && click) { midi_setup_click(g_mobile ? mx : (float)clickx, g_mobile ? my : (float)clicky); click = 0; lp_swallow = 1; }      /* the Setup window takes the click (before the UI below can use it) */
         if (ma_open && click) {                              /* the Mod Archive dialog: a click or tap outside of it closes it (a phone has no Esc key) */
             float cmx = g_mobile ? mx : (float)clickx, cmy = g_mobile ? my : (float)clicky;
