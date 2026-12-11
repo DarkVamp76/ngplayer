@@ -93,6 +93,9 @@ static float dringL[DRING], dringR[DRING];
 #endif
 static volatile unsigned ringpos;
 static float peakL, peakR;
+#ifdef _WIN32
+static float g_chpk[8];                                   /* peak of every output channel since the last picture (surround output) */
+#endif
 static char g_error[160];
 
 /* Zeilenwechsel-Ereignisse: der Audio-Thread meldet jede neue Zeile mit der Sample-Position, an der sie beginnt */
@@ -170,6 +173,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
                     unsigned ri = (stem_base + (unsigned)i) & (XXM_STEMN - 1);
                     for (int j = 0; j < nsn; j++) { float v = xxm_stem_ring[j][ri] * g_vol; if (v > 1.0f) v = 1.0f; if (v < -1.0f) v = -1.0f; if (sm[j] < nc) q[sm[j]] = (int16_t)(v * 32767.0f); }
                 } else { q[0] = p[0]; q[1] = p[1]; }
+                for (int c = 0; c < nc && c < 8; c++) { float a = fabsf((float)q[c]) * (1.0f / 32768.0f); if (a > g_chpk[c]) g_chpk[c] = a; }
             }
 #endif
             ringL[ringpos % RING] = fl; ringR[ringpos % RING] = fr;
@@ -527,6 +531,9 @@ static void play_index(int idx) { play_index_sub(idx, 0); }
 #define FFTN 2048
 static float band[NBANDS], bandpk[NBANDS], bandhold[NBANDS];
 static float vu[2], vupk[2], vuhold[2];
+#ifdef _WIN32
+static float vu8[8], vupk8[8], vuhold8[8];             /* the same for the channels of the surround output */
+#endif
 static float g_beat;    /* 1 bei erkanntem Beat, klingt schnell ab: treibt den Puls der Soundchip-Grafik */
 static float scopeL[RING], scopeR[RING];   /* Momentaufnahme fuer die Anzeige */
 
@@ -573,6 +580,9 @@ static void analyse(float dt) {
 #else
     memcpy(scopeL, ringL, sizeof ringL); memcpy(scopeR, ringR, sizeof ringR);
     pos = ringpos; pl_ = peakL; pr_ = peakR; peakL = peakR = 0;
+#ifdef _WIN32
+    float cpk[8]; memcpy(cpk, g_chpk, sizeof cpk); memset(g_chpk, 0, sizeof g_chpk);
+#endif
     if (g_dev) SDL_UnlockAudioDevice(g_dev);
     /* Ringpuffer linearisieren: aelteste Probe zuerst */
     static float lin[RING][2];
@@ -631,6 +641,17 @@ static void analyse(float dt) {
         else if (vuhold[c] > 0) vuhold[c] -= dt;
         else { vupk[c] -= dt * 0.5f; if (vupk[c] < vu[c]) vupk[c] = vu[c]; }
     }
+#ifdef _WIN32
+    for (int c = 0; c < 8; c++) {
+        float db = 20.0f * log10f(cpk[c] + 1e-6f), val = (db + 48.0f) / 48.0f;
+        if (val < 0) val = 0;
+        if (val > 1) val = 1;
+        if (val > vu8[c]) vu8[c] = val; else { vu8[c] -= dt * 1.6f; if (vu8[c] < val) vu8[c] = val; }
+        if (vu8[c] >= vupk8[c]) { vupk8[c] = vu8[c]; vuhold8[c] = 0.8f; }
+        else if (vuhold8[c] > 0) vuhold8[c] -= dt;
+        else { vupk8[c] -= dt * 0.5f; if (vupk8[c] < vu8[c]) vupk8[c] = vu8[c]; }
+    }
+#endif
 }
 
 /* ================================================================== UI-Helfer */
@@ -1554,21 +1575,30 @@ static void draw_level(float x, float y, float w, float h) {
     card(x, y, w, h, 0);
     text(x + 18, y + 10, 12, DIM, "LEVEL");
     enum { SEG = 22 };
-    float bx = x + 40, bw = w - 40 - 18, sg = bw / SEG, bh = 22;
-    for (int c = 0; c < 2; c++) {
-        float yy = y + 34 + c * (bh + 12);
-        text(x + 18, yy + 3, 13, DIM, c ? "R" : "L");
+    int nb = 2; const float *lv = vu, *lp = vupk; const char *nm[8] = { "L", "R", "C", "LFE", "BL", "BR", "SL", "SR" };
+#ifdef _WIN32
+    if (g_wout > 2 && xxm_stem_n) { nb = g_wout > 8 ? 8 : g_wout; lv = vu8; lp = vupk8; }      /* surround output: a bar for every speaker (SDL order FL FR FC LFE BL BR SL SR) */
+#else
+    nm[0] = "L"; nm[1] = "R";
+#endif
+    float lw = nb > 2 ? 30.0f : 22.0f;
+    float bx = x + 18 + lw, bw = w - 18 - lw - 18, sg = bw / SEG;
+    float gap = nb > 2 ? 5.0f : 12.0f, top = y + 34, bh = (h - 34 - 10 - (nb - 1) * gap) / nb;
+    if (nb == 2) bh = 22; if (bh > 22) bh = 22; if (bh < 4) bh = 4;
+    for (int c = 0; c < nb; c++) {
+        float yy = top + c * (bh + gap);
+        text(x + 18, yy + (bh > 13 ? 3 : -2), nb > 2 ? 11 : 13, DIM, nm[c]);
         for (int i = 0; i < SEG; i++) {
             float lvl = (float)(i + 1) / SEG;
             col base = lvl > 0.9f ? WARN : (lvl > 0.72f ? VC[2] : OKC);
-            int on = vu[c] >= lvl - 0.5f / SEG;
-            rrect(bx + i * sg + 1, yy, sg - 2, bh, 2, alpha(base, on ? 0.95f : 0.12f));
+            int on = lv[c] >= lvl - 0.5f / SEG;
+            rrect(bx + i * sg + 1, yy, sg - 2, bh, bh > 8 ? 2 : 1, alpha(base, on ? 0.95f : 0.12f));
         }
-        int pi = (int)(vupk[c] * SEG);
+        int pi = (int)(lp[c] * SEG);
         if (pi > 0 && pi <= SEG) {
             float lvl = (float)pi / SEG;
             col base = lvl > 0.9f ? WARN : (lvl > 0.72f ? VC[2] : OKC);
-            rrect(bx + (pi - 1) * sg + 1, yy, sg - 2, bh, 2, mix(base, C(1, 1, 1, 1), 0.4f));
+            rrect(bx + (pi - 1) * sg + 1, yy, sg - 2, bh, bh > 8 ? 2 : 1, mix(base, C(1, 1, 1, 1), 0.4f));
         }
     }
 }
