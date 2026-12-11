@@ -22,7 +22,7 @@
 #endif
 typedef struct MidiHw MidiHw;
 
-typedef struct { char id[16]; char client[64]; char label[112]; int hw; } MidiPort;   /* id "client:port", client name, "client - port" for the list, hw: a kernel (real hardware) port */
+typedef struct { char id[16]; char client[64]; char label[112]; int hw; char key[96]; } MidiPort;   /* id "client:port", client name, key = a name that stays the same when the interface is plugged in again (Linux: the USB port + the names), "client - port" for the list, hw: a kernel (real hardware) port */
 #ifdef NG_HWMIDI_WIN
 void    midi_hw_stream_set(int on);                     /* Windows: send through a time-stamped midiStream (takes effect when the port is opened) */
 int     midi_hw_stream_get(void);

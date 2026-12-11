@@ -66,6 +66,12 @@ int midi_hw_list(MidiPort *out, int max) {
             snprintf(o->id, sizeof o->id, "%d:%d", c, p); snprintf(o->client, sizeof o->client, "%s", cname);
             if (!strcmp(cname, pname)) snprintf(o->label, sizeof o->label, "%s", cname); else snprintf(o->label, sizeof o->label, "%s - %s", cname, pname);
             o->hw = kernel;
+            int card = snd_seq_client_info_get_card(ci); char kp[64] = "";
+            if (card >= 0) {                                                       /* the place of the card in the system (USB port "3-4.3"): two identical interfaces are told apart, and again after a restart */
+                char lnk[64], real[512]; snprintf(lnk, sizeof lnk, "/sys/class/sound/card%d/device", card);
+                if (realpath(lnk, real)) { char *sl = strrchr(real, '/'); if (sl) { *sl = 0; sl = strrchr(real, '/'); if (sl) snprintf(kp, sizeof kp, "%s", sl + 1); } }
+            }
+            snprintf(o->key, sizeof o->key, "%s|%s|%d", kp, cname, p);
         }
     }
     snd_seq_close(seq);

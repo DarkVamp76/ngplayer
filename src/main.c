@@ -2411,6 +2411,45 @@ static int ms_changed;                            /* the MIDI output was chosen 
 static int ms_open, ms_n, ms_sel;                 /* ms_sel: the line the keyboard stands on (0 = SoundFont, i = port i - 1) */
 static MidiOutPort ms_port[MS_MAX];
 static Uint32 ms_t;
+/* own names for the ports (F2 in the Setup window): midi_labels.txt next to settings.ini, "key<TAB>name" per line. The key (MidiOutPort.key) stays the same when the interface is plugged in again. */
+#define ML_MAX 32
+static struct { char key[96]; char name[48]; } ml_tab[ML_MAX]; static int ml_n, ml_loaded;
+static int ms_edit = -1; static char ms_buf[48];            /* the line that is being renamed (a port index) and the text so far */
+#ifndef __EMSCRIPTEN__
+static int settings_path(char *out, size_t n, int mkdir_p);
+#endif
+static int ml_path(char *out, size_t n) {
+#ifndef __EMSCRIPTEN__
+    char p[1000]; if (!settings_path(p, sizeof p, 1)) return 0;
+    char *sl = strrchr(p, '/'); if (!sl) return 0; *sl = 0; snprintf(out, n, "%s/midi_labels.txt", p); return 1;
+#else
+    (void)out; (void)n; return 0;
+#endif
+}
+static void ml_load(void) {
+    if (ml_loaded) return; ml_loaded = 1; ml_n = 0;
+    char path[1100]; FILE *f; if (!ml_path(path, sizeof path) || !(f = fopen(path, "r"))) return;
+    char line[200];
+    while (ml_n < ML_MAX && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0; char *t = strchr(line, '\t'); if (!t || t == line || !t[1]) continue;
+        *t = 0; snprintf(ml_tab[ml_n].key, sizeof ml_tab[ml_n].key, "%s", line); snprintf(ml_tab[ml_n].name, sizeof ml_tab[ml_n].name, "%s", t + 1); ml_n++;
+    }
+    fclose(f);
+}
+static const char *ml_get(const char *key) { ml_load(); for (int i = 0; i < ml_n; i++) if (!strcmp(ml_tab[i].key, key)) return ml_tab[i].name; return NULL; }
+static void ml_set(const char *key, const char *name) {          /* an empty name removes the label */
+    ml_load(); int at = -1; for (int i = 0; i < ml_n; i++) if (!strcmp(ml_tab[i].key, key)) at = i;
+    if (!name[0]) { if (at >= 0) { ml_tab[at] = ml_tab[--ml_n]; } }
+    else { if (at < 0 && ml_n < ML_MAX) at = ml_n++; if (at >= 0) { snprintf(ml_tab[at].key, sizeof ml_tab[at].key, "%s", key); snprintf(ml_tab[at].name, sizeof ml_tab[at].name, "%s", name); } }
+    char path[1100]; FILE *f; if (!ml_path(path, sizeof path) || !(f = fopen(path, "w"))) return;
+    for (int i = 0; i < ml_n; i++) fprintf(f, "%s\t%s\n", ml_tab[i].key, ml_tab[i].name);
+    fclose(f);
+}
+static void ms_edit_end(int save) {
+    if (ms_edit >= 0 && ms_edit < ms_n && save) { char t[48]; snprintf(t, sizeof t, "%s", ms_buf); int a = 0; while (t[a] == ' ') a++; int b = (int)strlen(t); while (b > a && t[b - 1] == ' ') b--; t[b] = 0; ml_set(ms_port[ms_edit].key, t + a); }
+    ms_edit = -1; SDL_StopTextInput();
+}
+static void ms_edit_text(const char *t) { size_t l = strlen(ms_buf); if (ms_edit < 0 || !t) return; while (*t && l + 1 < sizeof ms_buf) { if ((unsigned char)*t >= 32 && *t != 127 && !(l && (*t & 0xC0) == 0x80 && 0)) ms_buf[l++] = *t; t++; } ms_buf[l] = 0; }
 #ifdef _WIN32
 /* Windows: the first call into the MIDI drivers can take seconds (winmm loads every installed MIDI driver, Windows MIDI Services starts), so the ports are listed in a thread:
  * the Setup window opens at once and shows "searching" until the list is there. The list is also started at program start, so it is usually ready by then. */
@@ -2511,6 +2550,7 @@ static int ms_row_at(float cx, float cy) {        /* the line under a point, -1 
 }
 static void midi_setup_click(float cx, float cy) {  /* a click or tap while the window is open: a line chooses, outside closes */
     float x, y, w, h, rh; ms_geom(&x, &y, &w, &h, &rh);
+    if (ms_edit >= 0) { ms_edit_end(1); return; }
     if (cx < x || cx >= x + w || cy < y || cy >= y + h) { ms_open = 0; return; }
     if (cx >= x + w - 52 && cx < x + w - 14 && cy >= y + 14 && cy < y + 50) { ms_open = 0; return; }       /* the x */
 #ifdef NG_HWMIDI_WIN
@@ -2526,7 +2566,17 @@ static void midi_setup_key(const SDL_KeyboardEvent *k) {
 #ifdef _WIN32
     rows += 3;                                                                       /* + the three surround lines */
 #endif
+    if (ms_edit >= 0) {                                                              /* renaming a port */
+        switch (k->keysym.sym) {
+        case SDLK_RETURN: case SDLK_KP_ENTER: ms_edit_end(1); break;
+        case SDLK_ESCAPE: ms_edit_end(0); break;
+        case SDLK_BACKSPACE: { size_t l = strlen(ms_buf); while (l && (ms_buf[l - 1] & 0xC0) == 0x80) l--; if (l) ms_buf[l - 1] = 0; break; }
+        default: break;
+        }
+        return;
+    }
     switch (k->keysym.sym) {
+    case SDLK_F2: if (ms_sel >= 1 && ms_sel <= ms_n) { ms_edit = ms_sel - 1; const char *c = ml_get(ms_port[ms_edit].key); snprintf(ms_buf, sizeof ms_buf, "%s", c ? c : ""); SDL_StartTextInput(); } break;
     case SDLK_ESCAPE: case SDLK_m: ms_open = 0; break;
     case SDLK_UP: if (ms_sel > 0) ms_sel--; break;
     case SDLK_DOWN: if (ms_sel + 1 < rows) ms_sel++; break;
@@ -2568,7 +2618,10 @@ static void draw_midi_setup(void) {
         rrect(x + 16, yy, w - 32, rh - 6, 9, alpha(sel ? OKC : (hv ? VC[0] : EDGE), sel ? 0.20f : (hv ? 0.22f : 0.0f)));
         rrect(x + 30, yy + (rh - 6) / 2 - 8, 16, 16, 8, alpha(sel ? OKC : FAINT, sel ? 1.0f : 0.5f));
         if (sel) rrect(x + 34, yy + (rh - 6) / 2 - 4, 8, 8, 4, BG1);
-        char lb[160]; snprintf(lb, sizeof lb, "%s", i == 0 ? "SoundFont (software synth)" : ms_port[i - 1].label);
+        char lb[200]; const char *own = i > 0 ? ml_get(ms_port[i - 1].key) : NULL;
+        if (i > 0 && ms_edit == i - 1) snprintf(lb, sizeof lb, "name: %s_", ms_buf);
+        else if (own) snprintf(lb, sizeof lb, "%s  (%s)", own, ms_port[i - 1].label);
+        else snprintf(lb, sizeof lb, "%s", i == 0 ? "SoundFont (software synth)" : ms_port[i - 1].label);
         fit_text(lb, w - 48 - 40 - 90, 16);
         text(x + 60, yy + (rh - 6) / 2 - 9, 16, sel ? TXT : DIM, lb);
         const char *tag = i == 0 ? "built in" : ms_port[i - 1].hw ? "MIDI port" : "program";       /* a kernel port is a MIDI interface (what hangs on it - a synth, a keyboard, a Roland - is not known); a user-space client is a program such as FluidSynth */
@@ -2610,7 +2663,7 @@ static void draw_midi_setup(void) {
 #endif
     float fy = y + h - 30;
     if (g_conf_midi || g_conf_dev[0]) text(x + 24, fy - 18, 12, WARN, "your choice is also written to ngplayer.conf (midi_output / midi_device)");
-    text(x + 24, fy, 12, FAINT, w < 520 ? "tap a line  \xb7  tap outside to close" : "Click a line  \xb7  Up / Down + Enter  \xb7  R rescans  \xb7  M or Esc closes");
+    text(x + 24, fy, 12, FAINT, w < 520 ? "tap a line  \xb7  tap outside to close" : ms_edit >= 0 ? "type a name  \xb7  Enter keeps it (empty = the original name)  \xb7  Esc cancels" : "Click a line  \xb7  Up / Down + Enter  \xb7  F2 names a port  \xb7  R rescans  \xb7  M or Esc closes");
 }
 /* MIDI: seek by seconds (Left / Right: 10 s, the last bar of a file goes on to the next one) */
 static void seek_midi_by(double d) {
@@ -5405,7 +5458,7 @@ static void iter(void) {
                 if (npl > was) { if (cur < 0 || !g_song) play_index(was); }
                 break;
             }
-            case SDL_TEXTINPUT: if (ma_open) ma_text(e.text.text); break;
+            case SDL_TEXTINPUT: if (ma_open) ma_text(e.text.text); else if (ms_open && ms_edit >= 0) ms_edit_text(e.text.text); break;
 #if defined(__APPLE__) && TARGET_OS_TV
             case SDL_KEYUP: if ((e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_KP_ENTER) && tv_dn_armed) { tv_dn_armed = 0; if (tv_ctx_open) break; if (tv_fav_mode) tv_fav_play(); else tv_dice(); } break;     /* a short Select: the dice */
 #endif

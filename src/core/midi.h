@@ -50,7 +50,7 @@ void  midi_set_mute(Midi *m, unsigned mask);
 /* the output: the SoundFont (default) or real MIDI hardware through ALSA (Linux), WinMM (Windows) or CoreMIDI (macOS) - NG_HWMIDI. Switch with the audio device locked. */
 int   midi_set_hardware(int on, const char *want);                   /* on: connect to the hardware port `want` (NULL: the first one); returns 1 when the hardware is the output now */
 int   midi_hardware_on(void);
-typedef struct { char id[16]; char client[64]; char label[112]; int hw; } MidiOutPort;   /* one output port of the system (same layout as MidiPort of midi_hw.h) */
+typedef struct { char id[16]; char client[64]; char label[112]; int hw; char key[96]; } MidiOutPort;   /* one output port of the system (same layout as MidiPort of midi_hw.h) */
 int   midi_output_ports(MidiOutPort *out, int max);                  /* the ports MIDI can go to (Linux ALSA; 0 elsewhere) */
 const char *midi_output_id(void);                                    /* "client:port" of the hardware in use, "" for the SoundFont */
 int midi_activity(void);                                            /* 1 while the MIDI hardware gets a message (the lamp of the module) */
