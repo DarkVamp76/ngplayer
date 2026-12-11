@@ -2381,7 +2381,27 @@ static int ms_changed;                            /* the MIDI output was chosen 
 static int ms_open, ms_n, ms_sel;                 /* ms_sel: the line the keyboard stands on (0 = SoundFont, i = port i - 1) */
 static MidiOutPort ms_port[MS_MAX];
 static Uint32 ms_t;
+#ifdef _WIN32
+/* Windows: the first call into the MIDI drivers can take seconds (winmm loads every installed MIDI driver, Windows MIDI Services starts), so the ports are listed in a thread:
+ * the Setup window opens at once and shows "searching" until the list is there. The list is also started at program start, so it is usually ready by then. */
+static MidiOutPort ms_tmp[MS_MAX]; static SDL_atomic_t ms_busy_a, ms_done_a; static volatile int ms_tmp_n; static int ms_first;
+#define ms_busy SDL_AtomicGet(&ms_busy_a)
+static int ms_thread(void *a) { (void)a; ms_tmp_n = midi_output_ports(ms_tmp, MS_MAX); SDL_MemoryBarrierRelease(); SDL_AtomicSet(&ms_done_a, 1); SDL_AtomicSet(&ms_busy_a, 0); return 0; }
+static void ms_refresh(void) {
+    ms_t = SDL_GetTicks();
+    if (!NG_HWMIDI) { ms_n = 0; return; }
+    if (SDL_AtomicCAS(&ms_busy_a, 0, 1)) { SDL_Thread *th = SDL_CreateThread(ms_thread, "midiports", NULL); if (th) SDL_DetachThread(th); else SDL_AtomicSet(&ms_busy_a, 0); }
+}
+static void ms_poll(void) {                                                         /* takes over a finished list */
+    if (!SDL_AtomicGet(&ms_done_a)) return;
+    SDL_AtomicSet(&ms_done_a, 0); SDL_MemoryBarrierAcquire();
+    int old = ms_n; memcpy(ms_port, ms_tmp, sizeof ms_port); ms_n = ms_tmp_n;
+    if (ms_first) { ms_first = 0; ms_sel = 0; if (midi_hardware_on()) for (int i = 0; i < ms_n; i++) if (!strcmp(midi_output_id(), ms_port[i].id)) ms_sel = i + 1; }
+    else if (ms_n != old && ms_sel > ms_n) ms_sel = ms_n;
+}
+#else
 static void ms_refresh(void) { ms_n = NG_HWMIDI ? midi_output_ports(ms_port, MS_MAX) : 0; ms_t = SDL_GetTicks(); }
+#endif
 #ifdef NG_HWMIDI_WIN
 static int ms_sw_vis(void) { return !(midi_hardware_on() && !strncmp(midi_output_id(), "m2:", 3)); }      /* the switch is for the classic (WinMM) ports; Windows MIDI Services sends time-stamped anyway */
 #endif
@@ -2408,7 +2428,11 @@ static float ms_surr_y(void) {                    /* top of the surround section
 #endif
 static void midi_setup_show(int on) {
     if (on && !NG_HWMIDI) { snprintf(toast_txt, sizeof toast_txt, "MIDI hardware output: not available here"); toast_t = 2.0f; return; }
+#ifdef _WIN32
+    ms_open = on; if (on) { ms_first = 1; ms_sel = 0; ms_poll(); ms_refresh(); }
+#else
     ms_open = on; if (on) { ms_refresh(); ms_sel = 0; if (midi_hardware_on()) for (int i = 0; i < ms_n; i++) if (!strcmp(midi_output_id(), ms_port[i].id)) ms_sel = i + 1; }
+#endif
 }
 /* the button that opens the Setup window: three sliders (and its name when there is room), like the one of ngSid; shown where the MIDI output can be chosen */
 static void draw_setup_button(float gx, float cy, int label) {
@@ -2490,7 +2514,12 @@ static void midi_setup_key(const SDL_KeyboardEvent *k) {
 }
 static void draw_midi_setup(void) {
     if (!ms_open) return;
+#ifdef _WIN32
+    ms_poll();
+    if (SDL_GetTicks() - ms_t > 1500) ms_refresh();                                   /* an interface that is plugged in or pulled out shows up */
+#else
     if (SDL_GetTicks() - ms_t > 1500) { int old = ms_n; ms_refresh(); if (ms_n != old && ms_sel > ms_n) ms_sel = ms_n; }       /* an interface that is plugged in or pulled out shows up */
+#endif
     float x, y, w, h, rh; ms_geom(&x, &y, &w, &h, &rh);
     rect(0, 0, view_w, view_h, C(0, 0, 0, 0.60f));
     card(x, y, w, h, 0);
@@ -2515,6 +2544,10 @@ static void draw_midi_setup(void) {
         const char *tag = i == 0 ? "built in" : ms_port[i - 1].hw ? "MIDI port" : "program";       /* a kernel port is a MIDI interface (what hangs on it - a synth, a keyboard, a Roland - is not known); a user-space client is a program such as FluidSynth */
         text(x + w - 32 - text_width(tag, 12) - 6, yy + (rh - 6) / 2 - 7, 12, sel ? OKC : FAINT, tag);
     }
+#ifdef _WIN32
+    if (!ms_n && ms_busy) text(x + 60, ry + rh + 4, 13, DIM, "searching for MIDI interfaces ...");
+    else
+#endif
     if (!ms_n) text(x + 60, ry + rh + 4, 13, WARN, "no MIDI output port found - plug the interface in");
 #ifdef NG_HWMIDI_WIN
     if (ms_sw_vis()) {
@@ -5694,6 +5727,7 @@ int main(int argc, char **argv) {
 #ifndef __EMSCRIPTEN__
     if (!shot) { settings_load(); ma_list_load(); }
 #ifdef _WIN32
+    ms_refresh();                                                   /* the MIDI ports are listed in a thread from the start: the first call into the drivers can take seconds */
     if (win_out_want() != g_wout) win_audio_open();               /* the saved choice (key U) differs from what was opened before the settings were read */
 #endif
     fav_load();
