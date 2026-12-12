@@ -422,6 +422,7 @@ int midi_hw_list(MidiPort *out, int max) {
         nm = NULL; MIDIObjectGetStringProperty(e, kMIDIPropertyName, &nm); cf_str(nm, o->client, sizeof o->client); if (nm) CFRelease(nm);
         if (!o->label[0]) snprintf(o->label, sizeof o->label, "%s", o->client[0] ? o->client : "MIDI");
         if (!o->client[0]) snprintf(o->client, sizeof o->client, "%s", o->label);
+        snprintf(o->key, sizeof o->key, "%d|%.60s|0", (int)uid, o->client);                   /* the CoreMIDI unique ID tells two interfaces with the same name apart; the name is the fallback when the ID is gone */
         MIDIEntityRef ent = 0; o->hw = MIDIEndpointGetEntity(e, &ent) == noErr && ent != 0;         /* an endpoint with an entity belongs to a device; one without is made by a program (IAC bus, a software synth) */
     }
     return n;
