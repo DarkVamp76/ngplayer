@@ -46,4 +46,5 @@ void tfp_view_prepare(TfmxPlayer *p);                      /* intern: Ansicht vo
 int  tfp_row(const TfmxPlayer *p);                         /* aktuelle Zeile in der Trackstep-Zeile */
 int  tfp_view_rows(TfmxPlayer *p, int trackrow);           /* Zeilen der Trackstep-Zeile (0 bei Kommandozeilen) */
 TfmxCell tfp_view_cell(TfmxPlayer *p, int trackrow, int row, int chan);
+int  tfp_voices(const TfmxPlayer *p);                      /* 4, im 7-Stimmen-Modus 7 (Stimmen 3..6 teilen sich einen Paula-Kanal) */
 int  tfp_pos(const TfmxPlayer *p);                         /* aktuelle Trackstep-Zeile */
