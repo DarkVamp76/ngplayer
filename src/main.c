@@ -3855,6 +3855,10 @@ static void draw_ui(double t) {
     /* ---------------- Transport */
     {
         float bx = ax, bw = aw;
+#if defined(__APPLE__) && TARGET_OS_OSX
+        bw = aw - 56;                                                 /* the Mac: room right of the bar for the AirPlay symbol (the native button over the window, macos_glue.m) */
+        { g_ap_x = bx + bw + 28; g_ap_y = by + BOT / 2; g_ap_r = 16; g_ap_seen = 1; }
+#endif
         card(bx, by, bw, BOT, 0);
         float cy = by + BOT / 2, r = 20;
         float bxs[3] = { bx + 22, bx + 74, bx + 126 };
