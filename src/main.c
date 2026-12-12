@@ -2525,7 +2525,7 @@ static void midi_apply(int row) {                 /* row 0 = SoundFont, row i = 
     if (g_dev) SDL_UnlockAudioDevice(g_dev);
     g_midi_hw = on; g_hw_user_off = !on;
     if (row > 0 && row <= ms_n && !on) snprintf(toast_txt, sizeof toast_txt, "Could not open %s", ms_port[row - 1].client);
-    else if (on) { snprintf(g_set_dev, sizeof g_set_dev, "%s", ms_port[row - 1].client); snprintf(toast_txt, sizeof toast_txt, "MIDI output: %s", midi_output_name()); }
+    else if (on) { snprintf(g_set_dev, sizeof g_set_dev, "%s", ms_port[row - 1].key); snprintf(toast_txt, sizeof toast_txt, "MIDI output: %s", midi_output_name()); }
     else snprintf(toast_txt, sizeof toast_txt, "MIDI output: SoundFont");
     toast_t = 2.5f; ms_refresh(); ms_sel = row; ms_changed = 1;
 #ifndef __EMSCRIPTEN__
