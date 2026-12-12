@@ -371,15 +371,13 @@ static void do_tick(TfmxPlayer *p) {
     if (n < 1) n = 1;
     if (n > p->tcap) n = p->tcap;
     for (int i = 0; i < p->nv; i++) gen_ch(p, &p->c[i], p->tsc + (size_t)i * p->tcap, n, (int)((xplay_mute >> i) & 1));
-    if (p->nv > 4) {                         /* 7-Stimmen-Modus: Stimmen 3..6 werden zu Paula-Kanal 4 zusammengemischt (Stimme 7 bleibt stumm) */
-        float *m = p->tsc + (size_t)3 * p->tcap;
-        for (int i = 0; i < n; i++) {
-            float v = m[i] + p->tsc[(size_t)4 * p->tcap + i] + p->tsc[(size_t)5 * p->tcap + i] + p->tsc[(size_t)6 * p->tcap + i];
-            m[i] = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
-        }
-    }
     for (int i = 0; i < n; i++) {
-        float l = (p->tsc[i] + p->tsc[3 * p->tcap + i]) * 0.5f;
+        float c3 = p->tsc[3 * p->tcap + i];
+        if (p->nv > 4) {                     /* 7-Stimmen-Modus: Stimmen 3..6 werden zu Paula-Kanal 4 zusammengemischt (Stimme 7 bleibt stumm); die Einzelstimmen bleiben fuer Scope/Anzeige erhalten */
+            c3 += p->tsc[(size_t)4 * p->tcap + i] + p->tsc[(size_t)5 * p->tcap + i] + p->tsc[(size_t)6 * p->tcap + i];
+            c3 = c3 > 1.0f ? 1.0f : c3 < -1.0f ? -1.0f : c3;
+        }
+        float l = (p->tsc[i] + c3) * 0.5f;
         float r = (p->tsc[p->tcap + i] + p->tsc[2 * p->tcap + i]) * 0.5f;
         if (p->lp) { p->lpl += p->lpa * (l - p->lpl); p->lpr += p->lpa * (r - p->lpr); l = p->lpl; r = p->lpr; }
         p->tl[i] = l; p->tr[i] = r;
@@ -436,7 +434,7 @@ int tfp_render(TfmxPlayer *p, int16_t *out, int nframes) {
             out[2 * (done + i) + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
             if (p->scb) {
                 unsigned w = p->scn & (unsigned)(p->scl - 1);
-                for (int c = 0; c < 4; c++) p->scb[(size_t)c * p->scl + w] = p->tsc[(size_t)c * p->tcap + p->toff + i];
+                for (int c = 0; c < (p->nv > 4 ? 7 : 4); c++) p->scb[(size_t)c * p->scl + w] = p->tsc[(size_t)c * p->tcap + p->toff + i];
                 p->scn++;
             }
         }
@@ -451,6 +449,7 @@ int  tfp_get_lowpass(const TfmxPlayer *p) { return p ? p->lp : 0; }
 void tfp_set_scope(TfmxPlayer *p, float *buf, int len) { p->scb = buf; p->scl = len; p->scn = 0; }
 unsigned tfp_scope_pos(const TfmxPlayer *p) { return p->scn; }
 int tfp_chan_pan(const TfmxPlayer *p, int ch) { (void)p; return (ch == 1 || ch == 2) ? 1 : 0; }
+int tfp_voices(const TfmxPlayer *p) { return p->nv > 4 ? 7 : 4; }
 int tfp_pos(const TfmxPlayer *p) { return p->tpos; }
 
 /* ================================================================== Notenansicht

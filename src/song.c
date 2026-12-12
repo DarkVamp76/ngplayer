@@ -180,6 +180,7 @@ static int open_tfmx(Song *s, const char *path, const uint8_t *b, long n, int ra
     s->nch = 4; s->nord = s->tf->sub[real].end >= s->tf->sub[real].start ? s->tf->sub[real].end - s->tf->sub[real].start + 1 : 1;
     s->tp = tfp_new(s->tf, real, rate);
     if (!s->tp) { snprintf(err, errcap, "TFMX: cannot start player"); return -1; }
+    s->nch = tfp_voices(s->tp);
     return 0;
 }
 
