@@ -5789,6 +5789,13 @@ int main(int argc, char **argv) {
         if (h && *h) { snprintf(ma, sizeof ma, "%s/Library/Caches", h); setenv("XDG_CACHE_HOME", ma, 1);
 #if TARGET_OS_TV
             setenv("XDG_CONFIG_HOME", ma, 1);           /* Apple TV: an app may only write to Library/Caches (and tmp): settings and the list live there too */
+#else
+            {   /* iPhone / iPad: the top folder of the container is not writable, so ~/.config/ngplayer (settings, favorites, the list) was lost at every restart; Library/Application Support is kept. An old folder that was written after all moves over once. */
+                char as[1100], nw[1200], od[1200]; snprintf(as, sizeof as, "%s/Library/Application Support", h);
+                mkdir(as, 0755); setenv("XDG_CONFIG_HOME", as, 1);
+                snprintf(nw, sizeof nw, "%s/ngplayer", as); snprintf(od, sizeof od, "%s/.config/ngplayer", h);
+                struct stat st; if (stat(nw, &st) != 0 && stat(od, &st) == 0) rename(od, nw);
+            }
 #endif
         }
     }
