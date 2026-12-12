@@ -5812,12 +5812,13 @@ int main(int argc, char **argv) {
         }
     }
 #endif
+    int arg_files = npl;
     if (!npl) {   /* ohne Argumente: Musikordner des Benutzers, aber NUR ohne Favoriten (mit Favoriten spielen diese, die Liste bleibt leer) */
         const char *home = getenv("HOME");
 #ifndef __EMSCRIPTEN__
         fav_load();
 #endif
-        if (home && g_nfav == 0) {
+        if (home) {                      /* the list is filled with the music folder; with favorites they still play first (see below) */
             static const char *const dirs[] = { "Musik", "Music" };
             for (int k = 0; k < 2 && !npl; k++) {
                 char dp[1024];
@@ -5933,6 +5934,10 @@ int main(int argc, char **argv) {
 #endif
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     g_launch_bg = ios_launched_in_background();
+#endif
+#ifndef __EMSCRIPTEN__
+    if (g_nfav > 0 && !g_launch_bg && !arg_files && (!shot || getenv("NGPLAYER_TEST_FAVPLAY"))) { g_pltab = 2; fav_play_k(0); }     /* started without files: the favorites play (the first one), the scanned music folder is in the list */
+    else
 #endif
     if (npl && !g_launch_bg && !(pl[0].ma_id > 0 && access(pl[0].path, R_OK))) play_index(0);
 #ifndef __EMSCRIPTEN__
