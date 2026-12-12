@@ -235,6 +235,7 @@ int ios_app_active(void);                                                       
 int ios_hinge_status(SDL_Window *win);                                       /* ios_glue.m: -1 no hinge (iPhone, iPad), 1 closed, 2 partly open, 3 open (iPhone Duo) */
 #endif
 #if defined(__APPLE__) && TARGET_OS_OSX
+void mac_airplay_place(SDL_Window *win, float x, float y, float size, int visible);   /* macos_glue.m: the AirPlay symbol over the window (opens the Sound settings) */
 void mac_setup(void);                                                              /* macos_glue.m: File menu (Open...), media keys / Now Playing */
 void mac_media_update(const char *title, const char *artist, const char *album, int playing, double pos, double duration);
 int mac_media_poll(void);                                                          /* 0 play, 1 pause, 2 next, 3 previous, -1 nothing */
@@ -4189,6 +4190,10 @@ static void draw_ui_portrait(float W, float H) {
     /* ---------------- Transport */
     if (!g_duo && !NG_TV) {
         float bx = M, bw = aw;
+#if defined(__APPLE__) && TARGET_OS_OSX
+        bw = aw - 56;                                                 /* the Mac: room right of the bar for the AirPlay symbol (the native button over the window, macos_glue.m) */
+        { g_ap_x = bx + bw + 28; g_ap_y = by + botH - BOT / 2; g_ap_r = 16; g_ap_seen = 1; }
+#endif
         card_r(bx, by, bw, botH, g_sa_r > 0 ? 32.0f : 14.0f);        /* closed Duo: the bottom corners follow the display */
         float cy = by + botH - BOT / 2, r = 20;
         if (has_seek) draw_seek_row(bx, by + 6, bw);
@@ -5718,7 +5723,10 @@ static void iter(void) {
         flush();
         { const char *cf = getenv("NGPLAYER_TEST_COVERFRAMES"); static int cfd; if (cf && !cfd && frame >= 5) { cfd = 1; int k, n; char d[400]; if (sscanf(cf, "%d,%d,%399s", &k, &n, d) == 3) cover_frames_dump(dw, dh, k, n, d); running = 0; } }      /* test tool, see cover_frames_dump */
         if (shot && ++frame >= shot_frames) { save_screenshot(shot, dw, dh); running = 0; }
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if defined(__APPLE__) && (TARGET_OS_IPHONE || TARGET_OS_OSX)
+#if TARGET_OS_OSX
+#define ios_airplay_place mac_airplay_place
+#endif
         {   /* the AirPlay button: view units -> points (the safe area offset vpx / vpy is in pixels, GL counts the bottom inset as y) */
             int show = g_ap_seen && !ma_open && ww > 0 && wh > 0;
             if (show) ios_airplay_place(win, (((float)vpx + g_ap_x * view_scale) * ww / fdw), ((((float)(fdh - dh - vpy)) + g_ap_y * view_scale) * wh / fdh), 2 * g_ap_r * view_scale * ww / fdw, 1);
