@@ -539,7 +539,18 @@ void midi_close(Midi *m) {
 int midi_set_hardware(int on, const char *want) {
 #if NG_HWMIDI
     g_hw_key_ok = 0;                          /* the output changes: what the device holds is not known any more */
-    if (on) { if (!g_hw) g_hw = midi_hw_open(want); return g_hw != NULL; }
+    if (on) {
+        char res[96];
+        if (want && strchr(want, '|')) {                 /* a port key (Setup window): the exact port, also when two interfaces have the same name; the interface that is gone: its name */
+            MidiOutPort pl[32]; int n = midi_output_ports(pl, 32), hit = -1;
+            for (int i = 0; i < n && hit < 0; i++) if (!strcmp(pl[i].key, want)) hit = i;
+            if (hit >= 0) snprintf(res, sizeof res, "%s", pl[hit].id);
+            else { const char *a = strchr(want, '|') + 1; const char *b = strchr(a, '|'); snprintf(res, sizeof res, "%.*s", b ? (int)(b - a) : (int)strlen(a), a); }
+            want = res;
+        }
+        if (!g_hw) g_hw = midi_hw_open(want);
+        return g_hw != NULL;
+    }
     if (g_hw) { midi_hw_close(g_hw); g_hw = NULL; }
     return 0;
 #else
