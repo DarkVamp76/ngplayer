@@ -2379,7 +2379,7 @@ static void fav_rows(float x, float ry, float w, float rh, float sc, int vis_row
             ctx_favk = k; ctx_idx = -1; rclick = 0;
             ctx_x = (float)rclickx; ctx_y = (float)rclicky;
             if (ctx_x + CTX_W > view_w - 4) ctx_x = view_w - 4 - CTX_W;
-            if (ctx_y + 3 * CTX_ROW + 2 > view_h - 4) ctx_y = view_h - 4 - (3 * CTX_ROW + 2);
+            if (ctx_y + 4 * CTX_ROW + 2 > view_h - 4) ctx_y = view_h - 4 - (4 * CTX_ROW + 2);
             break;
         }
         float bwid = tx - (x + 18) - 7.0f;                                      /* the badge: a click filters the list by its file format */
@@ -2606,13 +2606,32 @@ static void fav_apply_dev(int k) {
     (void)k;
 #endif
 }
-static int fav_ctx_acts(int k, int *act) {         /* the menu of a favorite: 0 Share, 2 Play on (a MIDI file), 1 Remove */
-    int n = 0; act[n++] = 0;
+static int fav_ctx_acts(int k, int *act) {         /* the menu of a favorite: 0 Share, 3 Rename, 2 Play on (a MIDI file), 1 Remove */
+    int n = 0; act[n++] = 0; act[n++] = 3;
     if (NG_HWMIDI && k >= 0 && k < g_nfav && g_fav[k].id == 0 && fav_fmt(&g_fav[k]) == FMT_MIDI) act[n++] = 2;
     act[n++] = 1; return n;
 }
 static int fdev_k = -1; static float fdev_x, fdev_y;          /* the "Play on" menu of a favorite: its index (-1 = closed) and place */
 #define FDEV_W 280.0f
+static int fr_edit = -1; static char fr_buf[96];               /* renaming a favorite: its index and the text so far */
+static void fr_begin(int k) { if (k < 0 || k >= g_nfav) return; fr_edit = k; snprintf(fr_buf, sizeof fr_buf, "%s", g_fav[k].title); SDL_StartTextInput(); }
+static void fr_end(int save) {
+    if (fr_edit >= 0 && fr_edit < g_nfav && save) {
+        char t[96]; snprintf(t, sizeof t, "%s", fr_buf); int a = 0; while (t[a] == ' ') a++; int b = (int)strlen(t); while (b > a && t[b - 1] == ' ') b--; t[b] = 0;
+        if (t[a]) { snprintf(g_fav[fr_edit].title, sizeof g_fav[fr_edit].title, "%s", t + a); fav_save(); snprintf(toast_txt, sizeof toast_txt, "Renamed"); toast_t = 1.8f; }
+    }
+    fr_edit = -1; SDL_StopTextInput();
+}
+static void fr_text(const char *t) { size_t l = strlen(fr_buf); if (fr_edit < 0 || !t) return; while (*t && l + 1 < sizeof fr_buf) { if ((unsigned char)*t >= 32 && *t != 127) fr_buf[l++] = *t; t++; } fr_buf[l] = 0; }
+static void fr_key(const SDL_KeyboardEvent *k) {
+    switch (k->keysym.sym) {
+    case SDLK_RETURN: case SDLK_KP_ENTER: fr_end(1); break;
+    case SDLK_ESCAPE: fr_end(0); break;
+    case SDLK_BACKSPACE: { size_t l = strlen(fr_buf); while (l && (fr_buf[l - 1] & 0xC0) == 0x80) l--; if (l) fr_buf[l - 1] = 0; break; }
+    default: break;
+    }
+}
+static void fr_box(float *x, float *y, float *w, float *h) { *w = view_w - 40 < 460 ? view_w - 40 : 460; *h = 112; *x = (view_w - *w) / 2; *y = (view_h - *h) / 2 - 30; }
 #ifdef NG_HWMIDI_WIN
 static void midi_stream_toggle(void) {            /* Windows: plain midiOut <-> time-stamped midiStream; the open port is opened again */
     midi_hw_stream_set(!midi_hw_stream_get());
@@ -5186,8 +5205,8 @@ static void draw_info_tv(float x, float y, float w, float h) {
 
 static void draw_ctx_menu(void) {
     if (ctx_favk >= 0 && ctx_favk < g_nfav) {                              /* the menu of a favorite */
-        static const char *const fi[3] = { "Share", "Remove favorite", "Play on..." };
-        int act[3], n = fav_ctx_acts(ctx_favk, act);
+        static const char *const fi[4] = { "Share", "Remove favorite", "Play on...", "Rename" };
+        int act[4], n = fav_ctx_acts(ctx_favk, act);
         rrect(ctx_x - 1, ctx_y - 1, CTX_W + 2, n * CTX_ROW + 4, 9, alpha(EDGE, 0.9f));
         rrect(ctx_x, ctx_y, CTX_W, n * CTX_ROW + 2, 8, CARDHI);
         for (int j = 0; j < n; j++) {
@@ -5223,6 +5242,16 @@ static void draw_ctx_menu(void) {
             if (hv) rrect(ctx_x + 3, iy + 2, CTX_W - 6, CTX_ROW - 4, 6, alpha(VC[0], 0.22f));
             text(ctx_x + 14, iy + 7, 14, act[j] == 3 ? (hv ? WARN : alpha(WARN, 0.75f)) : (hv ? TXT : DIM), item[act[j]]);
         }
+    }
+    if (fr_edit >= 0) {                                                    /* renaming a favorite */
+        float bx, by, bw, bh; fr_box(&bx, &by, &bw, &bh);
+        rect(0, 0, view_w, view_h, alpha(BG0, 0.55f));
+        rrect(bx - 1, by - 1, bw + 2, bh + 2, 13, alpha(EDGE, 0.9f)); rrect(bx, by, bw, bh, 12, CARDHI);
+        text(bx + 20, by + 14, 13, DIM, "RENAME FAVORITE");
+        rrect(bx + 16, by + 40, bw - 32, 32, 8, alpha(BG0, 0.8f));
+        char lb[110]; snprintf(lb, sizeof lb, "%s%s", fr_buf, ((int)(SDL_GetTicks() / 450) & 1) ? "_" : " "); fit_text(lb, bw - 56, 15);
+        text(bx + 28, by + 47, 15, TXT, lb);
+        text(bx + 20, by + 84, 11, FAINT, bw < 400 ? "Enter saves  \xb7  Esc cancels" : "Type the new name  \xb7  Enter saves  \xb7  Esc cancels  \xb7  an empty name changes nothing");
     }
     if (toast_t > 0) {
         toast_t -= (float)g_dt;
@@ -5581,11 +5610,12 @@ static void iter(void) {
                 if (npl > was) { if (cur < 0 || !g_song) play_index(was); }
                 break;
             }
-            case SDL_TEXTINPUT: if (ma_open) ma_text(e.text.text); else if (ms_open && ms_edit >= 0) ms_edit_text(e.text.text); break;
+            case SDL_TEXTINPUT: if (fr_edit >= 0) fr_text(e.text.text); else if (ma_open) ma_text(e.text.text); else if (ms_open && ms_edit >= 0) ms_edit_text(e.text.text); break;
 #if defined(__APPLE__) && TARGET_OS_TV
             case SDL_KEYUP: if ((e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_KP_ENTER) && tv_dn_armed) { tv_dn_armed = 0; if (tv_ctx_open) break; if (tv_fav_mode) tv_fav_play(); else tv_dice(); } break;     /* a short Select: the dice */
 #endif
             case SDL_KEYDOWN:
+                if (fr_edit >= 0) { fr_key(&e.key); break; }
                 if (ma_open) { ma_key(&e.key); break; }
                 if (ms_open) { midi_setup_key(&e.key); break; }
 #if defined(__APPLE__) && TARGET_OS_TV
@@ -5762,6 +5792,11 @@ static void iter(void) {
         if (click) { clickx = (int)(clickx * k); clicky = (int)(clicky * k); }
         if (rclick) { rclickx = (int)(rclickx * k); rclicky = (int)(rclicky * k); }
 #endif
+        if (fr_edit >= 0 && click) {                         /* renaming: a click outside of the box keeps the name typed so far */
+            float cmx = g_mobile ? mx : (float)clickx, cmy = g_mobile ? my : (float)clicky, bx, by, bw, bh; fr_box(&bx, &by, &bw, &bh);
+            if (cmx < bx || cmx >= bx + bw || cmy < by || cmy >= by + bh) fr_end(1);
+            click = 0; lp_swallow = 1;
+        }
         if (fdev_k >= 0 && click) {                          /* the "Play on" menu: a line chooses the output of the favorite; any click closes it */
             float cmx = g_mobile ? mx : (float)clickx, cmy = g_mobile ? my : (float)clicky;
             int nr = 2 + ms_n;
@@ -5779,11 +5814,12 @@ static void iter(void) {
         if (rclick && fdev_k >= 0) fdev_k = -1;
         if (ctx_favk >= 0 && click) {                        /* the menu of a favorite: Share copies the link, Play on opens the output list, Remove favorite takes it out; any click closes it */
             float cmx = g_mobile ? mx : (float)clickx, cmy = g_mobile ? my : (float)clicky;
-            int act[3], na = ctx_favk < g_nfav ? fav_ctx_acts(ctx_favk, act) : 0;
+            int act[4], na = ctx_favk < g_nfav ? fav_ctx_acts(ctx_favk, act) : 0;
             if (ctx_favk < g_nfav && cmx >= ctx_x && cmx < ctx_x + CTX_W && cmy >= ctx_y && cmy < ctx_y + na * CTX_ROW + 2) {
                 int jj = (int)((cmy - ctx_y - 1) / CTX_ROW), j = jj >= 0 && jj < na ? act[jj] : -1;
                 if (j == 0) { if (g_fav[ctx_favk].id > 0) share_id(g_fav[ctx_favk].id); else share_path(g_fav[ctx_favk].path); }
                 else if (j == 1) fav_remove_k(ctx_favk);
+                else if (j == 3) fr_begin(ctx_favk);
                 else if (j == 2) { ms_refresh(); fdev_k = ctx_favk; fdev_x = ctx_x; fdev_y = ctx_y; if (fdev_x + FDEV_W > view_w - 4) fdev_x = view_w - 4 - FDEV_W; float hh = (2 + ms_n) * CTX_ROW + 2; if (fdev_y + hh > view_h - 4) fdev_y = view_h - 4 - hh; }
             }
             ctx_favk = -1; click = 0; lp_swallow = 1;
