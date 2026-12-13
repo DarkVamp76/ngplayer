@@ -2335,10 +2335,10 @@ static void fav_rows(float x, float ry, float w, float rh, float sc, int vis_row
         if (isc) rrect(x + 8, yy, w - 16, rh - 2, 8, alpha(VC[0], 0.16f)); else if (hv) rrect(x + 8, yy, w - 16, rh - 2, 8, alpha(EDGE, 0.25f));
         float tx; char dn[64];
         if (g_fav[k].dev[0] && fav_dev_name(g_fav[k].dev, dn, sizeof dn)) {       /* a MIDI favorite with its own output: its name (SC88 ...) instead of the badge "MIDI" */
-            fit_text(dn, FMT_BADGE_W - 6, 10.5f); float tw = text_width(dn, 10.5f);
-            rrect(x + 18, yy + 6, FMT_BADGE_W, 17, 4, alpha(FMT_COL[FMT_MIDI], isc ? 0.32f : 0.20f));
-            text(x + 18 + (FMT_BADGE_W - tw) / 2, yy + 8.5f, 10.5f, FMT_COL[FMT_MIDI], dn);
-            tx = x + 18 + FMT_BADGE_W + 7.0f;
+            fit_text(dn, 74, 10.5f); float tw = text_width(dn, 10.5f), bw2 = tw + 14 > FMT_BADGE_W ? tw + 14 : FMT_BADGE_W;      /* as wide as the name needs (SC155 ...) */
+            rrect(x + 18, yy + 6, bw2, 17, 4, alpha(FMT_COL[FMT_MIDI], isc ? 0.32f : 0.20f));
+            text(x + 18 + (bw2 - tw) / 2, yy + 8.5f, 10.5f, FMT_COL[FMT_MIDI], dn);
+            tx = x + 18 + bw2 + 7.0f;
         } else tx = x + 18 + draw_fmt_badge_f(x + 18, yy + 6, fav_fmt(&g_fav[k]), isc);      /* the file format in its own colour, as in the other tabs */
         float chw = 0;
         char lab[128]; snprintf(lab, sizeof lab, "%s", g_fav[k].title); marquee_fit(lab, x + w - 44 - chw - tx, 14, isc ? 0 : 1, 100000 + k, isc || hv);
