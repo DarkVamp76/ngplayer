@@ -2644,8 +2644,8 @@ static int fav_ctx_acts(int k, int *act) {         /* the menu of a favorite: 0 
 }
 static int fdev_k = -1; static float fdev_x, fdev_y;          /* the "Play on" menu of a favorite: its index (-1 = closed) and place */
 #define FDEV_W 280.0f
-static int fr_edit = -1; static char fr_buf[96];               /* renaming a favorite: its index and the text so far */
-static void fr_begin(int k) { if (k < 0 || k >= g_nfav) return; fr_edit = k; snprintf(fr_buf, sizeof fr_buf, "%s", g_fav[k].title); SDL_StartTextInput(); }
+static int fr_edit = -1, fr_pos; static char fr_buf[96];       /* renaming a favorite: its index, the cursor (a byte position) and the text so far */
+static void fr_begin(int k) { if (k < 0 || k >= g_nfav) return; fr_edit = k; snprintf(fr_buf, sizeof fr_buf, "%s", g_fav[k].title); fr_pos = (int)strlen(fr_buf); SDL_StartTextInput(); }
 static void fr_end(int save) {
     if (fr_edit >= 0 && fr_edit < g_nfav && save) {
         char t[96]; snprintf(t, sizeof t, "%s", fr_buf); int a = 0; while (t[a] == ' ') a++; int b = (int)strlen(t); while (b > a && t[b - 1] == ' ') b--; t[b] = 0;
@@ -2653,12 +2653,28 @@ static void fr_end(int save) {
     }
     fr_edit = -1; SDL_StopTextInput();
 }
-static void fr_text(const char *t) { size_t l = strlen(fr_buf); if (fr_edit < 0 || !t) return; while (*t && l + 1 < sizeof fr_buf) { if ((unsigned char)*t >= 32 && *t != 127) fr_buf[l++] = *t; t++; } fr_buf[l] = 0; }
+static void fr_insert(const char *t) {                          /* text at the cursor (control characters are dropped, the buffer stays within its size) */
+    if (fr_edit < 0 || !t) return;
+    size_t l = strlen(fr_buf); char add[96]; size_t n = 0;
+    for (; *t && n + 1 < sizeof add; t++) if ((unsigned char)*t >= 32 && *t != 127) add[n++] = *t;
+    add[n] = 0; if (l + n + 1 > sizeof fr_buf) { n = sizeof fr_buf - 1 - l; while (n && (add[n] & 0xC0) == 0x80) n--; add[n] = 0; }
+    if (!n) return;
+    memmove(fr_buf + fr_pos + n, fr_buf + fr_pos, l - (size_t)fr_pos + 1); memcpy(fr_buf + fr_pos, add, n); fr_pos += (int)n;
+}
+static void fr_text(const char *t) { fr_insert(t); }
 static void fr_key(const SDL_KeyboardEvent *k) {
+    int l = (int)strlen(fr_buf);
     switch (k->keysym.sym) {
     case SDLK_RETURN: case SDLK_KP_ENTER: fr_end(1); break;
     case SDLK_ESCAPE: fr_end(0); break;
-    case SDLK_BACKSPACE: { size_t l = strlen(fr_buf); while (l && (fr_buf[l - 1] & 0xC0) == 0x80) l--; if (l) fr_buf[l - 1] = 0; break; }
+    case SDLK_LEFT: if (fr_pos > 0) { fr_pos--; while (fr_pos > 0 && (fr_buf[fr_pos] & 0xC0) == 0x80) fr_pos--; } break;
+    case SDLK_RIGHT: if (fr_pos < l) { fr_pos++; while (fr_pos < l && (fr_buf[fr_pos] & 0xC0) == 0x80) fr_pos++; } break;
+    case SDLK_HOME: fr_pos = 0; break;
+    case SDLK_END: fr_pos = l; break;
+    case SDLK_BACKSPACE: if (fr_pos > 0) { int e = fr_pos; fr_pos--; while (fr_pos > 0 && (fr_buf[fr_pos] & 0xC0) == 0x80) fr_pos--; memmove(fr_buf + fr_pos, fr_buf + e, (size_t)(l - e + 1)); } break;
+    case SDLK_DELETE: if (fr_pos < l) { int e = fr_pos + 1; while (e < l && (fr_buf[e] & 0xC0) == 0x80) e++; memmove(fr_buf + fr_pos, fr_buf + e, (size_t)(l - e + 1)); } break;
+    case SDLK_v: if (k->keysym.mod & KMOD_CTRL) { char *c = SDL_GetClipboardText(); if (c) { for (char *q = c; *q; q++) if (*q == '\n' || *q == '\r' || *q == '\t') *q = ' '; fr_insert(c); SDL_free(c); } } break;
+    case SDLK_a: if (k->keysym.mod & KMOD_CTRL) fr_buf[0] = 0, fr_pos = 0; break;                      /* Ctrl+A: clears the name (there is no selection) */
     default: break;
     }
 }
@@ -5280,9 +5296,15 @@ static void draw_ctx_menu(void) {
         rrect(bx - 1, by - 1, bw + 2, bh + 2, 13, alpha(EDGE, 0.9f)); rrect(bx, by, bw, bh, 12, CARDHI);
         text(bx + 20, by + 14, 13, DIM, "RENAME FAVORITE");
         rrect(bx + 16, by + 40, bw - 32, 32, 8, alpha(BG0, 0.8f));
-        char lb[110]; snprintf(lb, sizeof lb, "%s%s", fr_buf, ((int)(SDL_GetTicks() / 450) & 1) ? "_" : " "); fit_text(lb, bw - 56, 15);
-        text(bx + 28, by + 47, 15, TXT, lb);
-        text(bx + 20, by + 84, 11, FAINT, bw < 400 ? "Enter saves  \xb7  Esc cancels" : "Type the new name  \xb7  Enter saves  \xb7  Esc cancels  \xb7  an empty name changes nothing");
+        {   /* the text with the cursor at its place; a name longer than the field scrolls so that the cursor stays in view */
+            float fw = bw - 56; char pre[96]; snprintf(pre, sizeof pre, "%.*s", fr_pos, fr_buf);
+            float cx = text_width(pre, 15), off = cx > fw - 6 ? cx - (fw - 6) : 0;
+            flush(); gfx_set_clip(bx + 20, by + 40, bw - 40, 32);
+            text(bx + 28 - off, by + 47, 15, TXT, fr_buf);
+            if ((int)(SDL_GetTicks() / 450) & 1) rect(bx + 28 + cx - off, by + 46, 2, 18, VC[0]);
+            flush(); gfx_set_clip(0, 0, 0, 0);
+        }
+        text(bx + 20, by + 84, 11, FAINT, bw < 400 ? "Enter saves  \xb7  Esc cancels" : "Arrows / Home / End / Delete move and edit  \xb7  Enter saves  \xb7  Esc cancels");
     }
     if (toast_t > 0) {
         toast_t -= (float)g_dt;
@@ -5826,6 +5848,12 @@ static void iter(void) {
         if (fr_edit >= 0 && click) {                         /* renaming: a click outside of the box keeps the name typed so far */
             float cmx = g_mobile ? mx : (float)clickx, cmy = g_mobile ? my : (float)clicky, bx, by, bw, bh; fr_box(&bx, &by, &bw, &bh);
             if (cmx < bx || cmx >= bx + bw || cmy < by || cmy >= by + bh) fr_end(1);
+            else if (cmy >= by + 40 && cmy < by + 72) {                              /* a click in the field: the cursor goes there */
+                float fw = bw - 56, off = 0; char pre[96]; snprintf(pre, sizeof pre, "%.*s", fr_pos, fr_buf); float c0 = text_width(pre, 15); if (c0 > fw - 6) off = c0 - (fw - 6);
+                float want = cmx - (bx + 28) + off; int pos = 0, l = (int)strlen(fr_buf);
+                for (int i = 0; i <= l; i = (i < l ? i + 1 : l + 1)) { if (i < l && (fr_buf[i] & 0xC0) == 0x80) continue; snprintf(pre, sizeof pre, "%.*s", i, fr_buf); if (text_width(pre, 15) <= want + 4) pos = i; }
+                fr_pos = pos;
+            }
             click = 0; lp_swallow = 1;
         }
         if (fdev_k >= 0 && click) {                          /* the "Play on" menu: a line chooses the output of the favorite; any click closes it */
