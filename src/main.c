@@ -3888,7 +3888,7 @@ static void draw_ui(double t) {
         const float sgx = vx - 44 - 16 - 96;              /* the Setup button (Linux): left of the VOL label */
         float hmax = ((NG_HWMIDI ? sgx - 12 : vx - 56)) - (bx + 190);        /* free room for the hints, left of the VOL label (and the Setup button) */
         {
-            char l1[160] = "Space pause  \xb7  Left/Right seek (subsong)  \xb7  Up/Down track  \xb7  Shift+arrows channels", l2[160];
+            char l1[160] = "Space pause  \xb7  Left/Right seek  \xb7  Ctrl+Left/Right subsong  \xb7  Up/Down track  \xb7  Shift+arrows channels", l2[160];
             if (g_song && song_is_midi(g_song)) {
 #if NG_HWMIDI
                 snprintf(l1, sizeof l1, "Space pause  \xb7  Left/Right \xb1" "10 s  \xb7  Up/Down track  \xb7  M MIDI setup  \xb7  H %s", midi_hardware_on() ? "SoundFont" : "hardware");
@@ -5524,8 +5524,8 @@ static void iter(void) {
 #endif
                 case SDLK_i: g_vmode = 4; view_persist(); break;                 /* the Info view */
                 case SDLK_SPACE: g_paused = !g_paused; break;
-                case SDLK_LEFT: if (e.key.keysym.mod & KMOD_SHIFT) pat_ch0--; else if (!(e.key.keysym.mod & KMOD_CTRL) && g_song && song_subsongs(g_song) > 1) { if (song_subsong(g_song) > 0) play_index_sub(cur, song_subsong(g_song) - 1); } else if (g_song && song_is_midi(g_song)) seek_midi_by(-10.0); else seek_order((g_view_valid ? g_view.order : song_order(g_song)) - 1); break;
-                case SDLK_RIGHT: if (e.key.keysym.mod & KMOD_SHIFT) pat_ch0++; else if (!(e.key.keysym.mod & KMOD_CTRL) && g_song && song_subsongs(g_song) > 1) { if (song_subsong(g_song) + 1 < song_subsongs(g_song)) play_index_sub(cur, song_subsong(g_song) + 1); } else if (g_song && song_is_midi(g_song)) seek_midi_by(10.0); else seek_order((g_view_valid ? g_view.order : song_order(g_song)) + 1); break;
+                case SDLK_LEFT: if (e.key.keysym.mod & KMOD_SHIFT) pat_ch0--; else if ((e.key.keysym.mod & KMOD_CTRL) && g_song && song_subsongs(g_song) > 1) { if (song_subsong(g_song) > 0) play_index_sub(cur, song_subsong(g_song) - 1); } else if (g_song && song_is_midi(g_song)) seek_midi_by(-10.0); else seek_order((g_view_valid ? g_view.order : song_order(g_song)) - 1); break;     /* Left/Right: seek in the song; Ctrl+Left/Right: the previous / next subsong */
+                case SDLK_RIGHT: if (e.key.keysym.mod & KMOD_SHIFT) pat_ch0++; else if ((e.key.keysym.mod & KMOD_CTRL) && g_song && song_subsongs(g_song) > 1) { if (song_subsong(g_song) + 1 < song_subsongs(g_song)) play_index_sub(cur, song_subsong(g_song) + 1); } else if (g_song && song_is_midi(g_song)) seek_midi_by(10.0); else seek_order((g_view_valid ? g_view.order : song_order(g_song)) + 1); break;
                 case SDLK_UP: next_user(-1); break;
                 case SDLK_DOWN: next_user(1); break;
                 case SDLK_r: if (cur >= 0) play_index_sub(cur, g_open_sub); break;
