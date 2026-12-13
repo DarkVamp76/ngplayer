@@ -2234,10 +2234,28 @@ static void pl_remove(int i) {
     ma_sync_web(1);
 #endif
 }
+static int g_favfilt;                                   /* FAV tab: show only the favorites of this file format (FMT_*), 0 = all (a click on the badge of a row sets it, the chip on top takes it away) */
+static int fav_vis[FAV_MAX], fav_nvis;                  /* the favorites that are shown: indexes into g_fav */
+static int fav_fmt(const fav_t *fv);
+static void fav_build_vis(void) {
+    fav_nvis = 0;
+    if (g_favfilt) {                                    /* (the formats are looked up only with a filter on, and a few times a second) */
+        static Uint32 t_last; static int n_last = -1, f_last = -1; static int vis_c[FAV_MAX], nvc;
+        Uint32 now = SDL_GetTicks();
+        if (n_last != g_nfav || f_last != g_favfilt || now - t_last > 400) {
+            nvc = 0; for (int k = 0; k < g_nfav; k++) if (fav_fmt(&g_fav[k]) == g_favfilt) vis_c[nvc++] = k;
+            n_last = g_nfav; f_last = g_favfilt; t_last = now;
+        }
+        if (nvc == 0) g_favfilt = 0;                    /* nothing of this format is left: the filter goes */
+        else { for (int i = 0; i < nvc && vis_c[i] < g_nfav; i++) fav_vis[fav_nvis++] = vis_c[i]; return; }
+    }
+    for (int k = 0; k < g_nfav; k++) fav_vis[fav_nvis++] = k;
+}
+static int fav_pos(int k) { for (int i = 0; i < fav_nvis; i++) if (fav_vis[i] == k) return i; return -1; }      /* the place of a favorite among the shown ones */
 static void pl_build_vis(void) {
     pl_vis = (int *)realloc(pl_vis, sizeof(int) * (size_t)(npl > 0 ? npl : 1));
     nvis = 0; cvis = -1;
-    if (g_pltab == 2) { if (g_nfav > npl) pl_vis = (int *)realloc(pl_vis, sizeof(int) * (size_t)g_nfav); for (int k = 0; k < g_nfav; k++) pl_vis[k] = 0; nvis = g_nfav; return; }      /* the FAV tab: the rows are the favorites (fav_rows), not entries of the list */
+    if (g_pltab == 2) { if (g_nfav > npl) pl_vis = (int *)realloc(pl_vis, sizeof(int) * (size_t)g_nfav); for (int k = 0; k < g_nfav; k++) pl_vis[k] = 0; fav_build_vis(); nvis = fav_nvis; return; }      /* the FAV tab: the rows are the favorites (fav_rows), not entries of the list */
     for (int i = 0; i < npl; i++) if ((pl[i].ma_id > 0) == (g_pltab == 1)) { if (i == cur) cvis = nvis; pl_vis[nvis++] = i; }
 }
 /* FILES | MOD ARCHIVE tabs; tap_mode: use the tap flag instead of clicked() (touch overlay) */
@@ -2280,7 +2298,8 @@ static void fav_play_k(int k) {
 static int fav_step(int d) {
     if (g_pltab != 2 || g_nfav <= 0 || cur < 0 || cur >= npl) return 0;
     int k = fav_find_entry(cur); if (k < 0) return 0;
-    fav_play_k(((k + d) % g_nfav + g_nfav) % g_nfav);
+    fav_build_vis(); int n = fav_nvis, p = fav_pos(k); if (n <= 0) return 0;         /* only the shown favorites (the file format filter) */
+    fav_play_k(fav_vis[p < 0 ? (d > 0 ? 0 : n - 1) : ((p + d) % n + n) % n]);
     return 1;
 }
 /* the rows of the FAV tab: title, #id and an x that removes the favorite (always on touch, on hover with a pointer); a click / tap plays it. use_tap: the tap flag (touch) instead of clicked() */
@@ -2327,10 +2346,19 @@ static void ls_physics(int down, int drag, float raw, float rh, int vis_rows, in
 static const char *fav_dev_name(const char *dev, char *out, size_t n);
 static void fav_rows(float x, float ry, float w, float rh, float sc, int vis_rows, float ybot, int use_tap, int tap) {
     if (g_nfav <= 0) { text(x + 18, ry + 6, 13, FAINT, "No favorites yet."); text(x + 18, ry + 26, 12, FAINT, "Right click or hold an entry: Add favorite (key S)"); return; }
+    { static int once; if (!once) { once = 1; const char *tf = getenv("NGPLAYER_TEST_FAVFILT"); if (tf) for (int f = 1; f < FMT_COUNT; f++) if (!strcmp(tf, FMT_NAME[f])) g_favfilt = f; } }      /* (test hook: the filter from the start) */
+    if (g_favfilt) {                                                            /* the filter on: the chip with the format and an x on top, a click takes the filter away */
+        char fl[24]; snprintf(fl, sizeof fl, "%s  \xd7", FMT_NAME[g_favfilt]); float cw = text_width(fl, 11) + 20, cx = x + 18, cy = ry - 28;
+        int hv = hit(cx, cy, cw, 22), on = use_tap ? (tap && mx >= cx && mx < cx + cw && my >= cy && my < cy + 22) : clicked(cx, cy, cw, 22);
+        rrect(cx, cy, cw, 22, 7, alpha(FMT_COL[g_favfilt], hv ? 0.40f : 0.28f)); text(cx + 10, cy + 5, 11, FMT_COL[g_favfilt], fl);
+        text(cx + cw + 10, cy + 5, 11, FAINT, "Filter");
+        if (on) { g_favfilt = 0; list_scroll = 0; if (!use_tap) click = 0; return; }
+    }
+    fav_build_vis(); sc = sc > 0 ? sc : 0;
     int first = (int)floorf(sc); float yoff = (sc - (float)first) * rh;
     flush(); gfx_set_clip(x, ry - 2, w, ybot - (ry - 2));                    /* the rows scroll pixel by pixel and are cut at the edges of the list */
-    for (int r = 0; r < vis_rows + 2 && first + r < g_nfav; r++) {
-        int k = first + r; float yy = ry + r * rh - yoff; if (k < 0) continue; if (yy >= ybot) break;
+    for (int r = 0; r < vis_rows + 2 && first + r < fav_nvis; r++) {
+        int k = fav_vis[first + r]; float yy = ry + r * rh - yoff; if (k < 0) continue; if (yy >= ybot) break;
         int isc = cur >= 0 && cur < npl && fav_find_entry(cur) == k, hv = !g_mobile && hit(x + 8, yy, w - 16, rh);
         if (isc) rrect(x + 8, yy, w - 16, rh - 2, 8, alpha(VC[0], 0.16f)); else if (hv) rrect(x + 8, yy, w - 16, rh - 2, 8, alpha(EDGE, 0.25f));
         float tx; char dn[64];
@@ -2354,6 +2382,9 @@ static void fav_rows(float x, float ry, float w, float rh, float sc, int vis_row
             if (ctx_y + 3 * CTX_ROW + 2 > view_h - 4) ctx_y = view_h - 4 - (3 * CTX_ROW + 2);
             break;
         }
+        float bwid = tx - (x + 18) - 7.0f;                                      /* the badge: a click filters the list by its file format */
+        int onbadge = fav_fmt(&g_fav[k]) > 0 && (use_tap ? (tap && mx >= x + 18 && mx < x + 18 + bwid && my >= yy && my < yy + rh) : clicked(x + 18, yy, bwid, rh));
+        if (onbadge && my >= ry - 2 && my < ybot && !g_favfilt) { g_favfilt = fav_fmt(&g_fav[k]); list_scroll = 0; if (!use_tap) click = 0; break; }
         if (my < ry - 2 || my >= ybot) onx = onrow = 0;                 /* (a row cut at the edge: only its visible part) */
         if (onx) { fav_remove_k(k); if (!use_tap) click = 0; break; }
         if (onrow) { fav_play_k(k); if (!use_tap) click = 0; }
@@ -2862,7 +2893,7 @@ static void song_end_advance(void) {        /* song ended -> next entry (a new r
     if (!g_ended || cur < 0 || cur >= npl) return;
     if (g_rpt == 2) { play_index_sub(cur, g_open_sub); return; }                      /* RPT 1: the same song again */
     if (!g_rand && g_pltab == 2 && g_nfav > 0 && fav_find_entry(cur) >= 0) {        /* FAV tab: the favorites play through (RPT: again from the first one), then it stops */
-        if (fav_find_entry(cur) + 1 < g_nfav || g_rpt == 1) fav_step(1);
+        fav_build_vis(); if (fav_pos(fav_find_entry(cur)) + 1 < fav_nvis || g_rpt == 1) fav_step(1);
         return;
     }
     if (g_rpt == 1) { next_prev(1); return; }                                       /* RPT: the next song, after the last one the first (also with a single song) */
@@ -3700,7 +3731,8 @@ static void draw_ui(double t) {
 #endif
         pl_build_vis();
         if (npl || g_nfav) pl_tabs(x, y + 40, w, 0, 0);
-        float ry = y + (npl || g_nfav ? 76 : 44), rh = 28, area = h - (npl || g_nfav ? 76 : 44) - 66;
+        float fb = g_pltab == 2 && g_nfav > 0 && g_favfilt ? 30.0f : 0.0f;       /* the chip of the file format filter above the favorites */
+        float ry = y + (npl || g_nfav ? 76 : 44) + fb, rh = 28, area = h - (npl || g_nfav ? 76 : 44) - 66 - fb;
         int tapA = 0;
         if (g_mobile) {                      /* touch: the same swipe and drag as in the phone list; a tap is the lifted finger */
             static int apd, amoved; static float apy0, als0;
@@ -4001,7 +4033,8 @@ static void draw_playlist_overlay(float x, float y, float w, float h) {
     if (tap && mx >= cbx && mx < cbx + 78 && my >= cby && my < cby + 28) { g_plopen = 0; was_open = 0; return; }
     pl_build_vis();
     if (npl || g_nfav) pl_tabs(x, y + 46, wh, 1, tap);
-    float ry = y + (npl || g_nfav ? 80 : 48), area = h - (npl || g_nfav ? 80 : 48) - 8;
+    float fb = g_pltab == 2 && g_nfav > 0 && g_favfilt ? 30.0f : 0.0f;           /* the chip of the file format filter above the favorites */
+    float ry = y + (npl || g_nfav ? 80 : 48) + fb, area = h - (npl || g_nfav ? 80 : 48) - 8 - fb;
     int vis_rows = (int)(area / rh), maxscroll = nvis > vis_rows ? nvis - vis_rows : 0;
     ls_physics(pd, pd && sw_axis == 2, ls0 + (py0 - my) / rh, rh, vis_rows, maxscroll);
     if (list_follow && cvis >= 0) {
