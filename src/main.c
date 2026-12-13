@@ -712,7 +712,7 @@ static void win_surr_set(int mode) {                             /* the Setup wi
 }
 #endif
 /* ---- Favorites: Mod Archive modules (id + title), the FAV tab of the list. favorites.txt next to settings.ini ("id<TAB>title" per line), in the browser localStorage ---- */
-typedef struct { int id; char title[96]; char path[512]; } fav_t;      /* id > 0: a Mod Archive module; id == 0: a file on the disk (path; gone = removed from the favorites) */
+typedef struct { int id; char title[96]; char path[512]; char dev[96]; } fav_t;      /* dev: a MIDI file plays on this output (a port key, "sf" = the SoundFont, "" = as chosen in the Setup window) */      /* id > 0: a Mod Archive module; id == 0: a file on the disk (path; gone = removed from the favorites) */
 #define FAV_MAX 512
 static fav_t g_fav[FAV_MAX]; static int g_nfav;
 static int settings_path(char *out, size_t n, int mkdir_p);
@@ -734,7 +734,7 @@ static void fav_save(void) {
     if (!settings_path(path, sizeof path, 1) || !(sl = strrchr(path, '/'))) return;
     snprintf(sl + 1, sizeof path - (size_t)(sl + 1 - path), "favorites.txt");
     if (!(f = fopen(path, "w"))) return;
-    for (int i = 0; i < g_nfav; i++) { if (g_fav[i].id > 0) fprintf(f, "%d\t%s\n", g_fav[i].id, g_fav[i].title); else fprintf(f, "F\t%s\t%s\n", g_fav[i].path, g_fav[i].title); }      /* "F<TAB>path<TAB>title": a file (older versions skip the line) */
+    for (int i = 0; i < g_nfav; i++) { if (g_fav[i].id > 0) fprintf(f, "%d\t%s\n", g_fav[i].id, g_fav[i].title); else if (g_fav[i].dev[0]) fprintf(f, "F\t%s\t%s\t%s\n", g_fav[i].path, g_fav[i].title, g_fav[i].dev); else fprintf(f, "F\t%s\t%s\n", g_fav[i].path, g_fav[i].title); }      /* "F<TAB>path<TAB>title": a file (older versions skip the line) */
     fclose(f);
 #endif
 }
@@ -755,14 +755,14 @@ static void fav_load(void) {
     while (fgets(line, sizeof line, f) && g_nfav < FAV_MAX) {
         char *nl = strpbrk(line, "\r\n"); if (nl) *nl = 0;
         if (line[0] == 'F' && line[1] == '\t') {                  /* a file on the disk: kept only while it exists */
-            char *pa = line + 2, *tb = strchr(pa, '\t'); if (tb) *tb++ = 0;
+            char *pa = line + 2, *tb = strchr(pa, '\t'), *dv = NULL; if (tb) { *tb++ = 0; dv = strchr(tb, '\t'); if (dv) *dv++ = 0; }
             if (!*pa) continue;
             if (access(pa, R_OK)) { gone = 1; continue; }
-            fav_t *e = &g_fav[g_nfav]; e->id = 0; snprintf(e->path, sizeof e->path, "%s", pa); snprintf(e->title, sizeof e->title, "%s", tb && *tb ? tb : "file"); g_nfav++;
+            fav_t *e = &g_fav[g_nfav]; e->id = 0; snprintf(e->path, sizeof e->path, "%s", pa); snprintf(e->title, sizeof e->title, "%s", tb && *tb ? tb : "file"); snprintf(e->dev, sizeof e->dev, "%s", dv ? dv : ""); g_nfav++;
             continue;
         }
         char *tab = strchr(line, '\t'); int id = atoi(line); if (id <= 0) continue;
-        g_fav[g_nfav].id = id; g_fav[g_nfav].path[0] = 0; snprintf(g_fav[g_nfav].title, sizeof g_fav[g_nfav].title, "%s", tab && tab[1] ? tab + 1 : "ModArchive"); g_nfav++;
+        g_fav[g_nfav].id = id; g_fav[g_nfav].path[0] = 0; g_fav[g_nfav].dev[0] = 0; snprintf(g_fav[g_nfav].title, sizeof g_fav[g_nfav].title, "%s", tab && tab[1] ? tab + 1 : "ModArchive"); g_nfav++;
     }
     fclose(f);
     if (gone) fav_save();                                          /* files that are no longer there are taken out of the favorites file too */
@@ -793,7 +793,7 @@ static void fav_toggle_entry(int idx) {          /* a list entry: favorite on / 
     int k = fav_find_path(pa);
     if (k >= 0) { fav_remove_k(k); return; }
     if (g_nfav >= FAV_MAX || strlen(pa) >= sizeof g_fav[0].path) return;
-    fav_t *e = &g_fav[g_nfav]; e->id = 0; snprintf(e->path, sizeof e->path, "%s", pa); snprintf(e->title, sizeof e->title, "%s", pl[idx].label);
+    fav_t *e = &g_fav[g_nfav]; e->id = 0; e->dev[0] = 0; snprintf(e->path, sizeof e->path, "%s", pa); snprintf(e->title, sizeof e->title, "%s", pl[idx].label);
     for (char *c = e->title; *c; c++) if (*c == '\t' || *c == '\n' || *c == '\r') *c = ' ';
     g_nfav++; snprintf(toast_txt, sizeof toast_txt, "Added to favorites"); toast_t = 1.8f; fav_save();
 #endif
@@ -2263,11 +2263,13 @@ static void fav_play(int id) {
     snprintf(toast_txt, sizeof toast_txt, "Loading the favorite ..."); toast_t = 2.0f; ma_start_id(id);
 }
 /* a favorite plays: a Mod Archive module as above, a file from its path (it joins the list; a file that is gone is taken out of the favorites) */
+static void fav_apply_dev(int k);
 static void fav_play_k(int k) {
     if (k < 0 || k >= g_nfav) return;
     if (g_fav[k].id > 0) { fav_play(g_fav[k].id); return; }
 #ifndef __EMSCRIPTEN__
     if (access(g_fav[k].path, R_OK)) { snprintf(toast_txt, sizeof toast_txt, "File is gone: favorite removed"); toast_t = 2.5f; memmove(g_fav + k, g_fav + k + 1, sizeof(fav_t) * (size_t)(g_nfav - k - 1)); g_nfav--; fav_save(); return; }
+    fav_apply_dev(k);                                                  /* a MIDI favorite with its own output: the output is switched before the song starts */
     for (int i = 0; i < npl; i++) if (pl[i].path && !strcmp(pl[i].path, g_fav[k].path)) { play_index(i); return; }
     add_path(g_fav[k].path, 0);
     for (int i = 0; i < npl; i++) if (pl[i].path && !strcmp(pl[i].path, g_fav[k].path)) { play_index(i); return; }
@@ -2322,6 +2324,7 @@ static void ls_physics(int down, int drag, float raw, float rh, int vis_rows, in
     } else ls_vel = 0;                                                      /* the finger rests */
     ls_prev_my = my;
 }
+static const char *fav_dev_name(const char *dev, char *out, size_t n);
 static void fav_rows(float x, float ry, float w, float rh, float sc, int vis_rows, float ybot, int use_tap, int tap) {
     if (g_nfav <= 0) { text(x + 18, ry + 6, 13, FAINT, "No favorites yet."); text(x + 18, ry + 26, 12, FAINT, "Right click or hold an entry: Add favorite (key S)"); return; }
     int first = (int)floorf(sc); float yoff = (sc - (float)first) * rh;
@@ -2330,8 +2333,15 @@ static void fav_rows(float x, float ry, float w, float rh, float sc, int vis_row
         int k = first + r; float yy = ry + r * rh - yoff; if (k < 0) continue; if (yy >= ybot) break;
         int isc = cur >= 0 && cur < npl && fav_find_entry(cur) == k, hv = !g_mobile && hit(x + 8, yy, w - 16, rh);
         if (isc) rrect(x + 8, yy, w - 16, rh - 2, 8, alpha(VC[0], 0.16f)); else if (hv) rrect(x + 8, yy, w - 16, rh - 2, 8, alpha(EDGE, 0.25f));
-        float tx = x + 18 + draw_fmt_badge_f(x + 18, yy + 6, fav_fmt(&g_fav[k]), isc);      /* the file format in its own colour, as in the other tabs */
-        char lab[128]; snprintf(lab, sizeof lab, "%s", g_fav[k].title); marquee_fit(lab, x + w - 44 - tx, 14, isc ? 0 : 1, 100000 + k, isc || hv);
+        float tx; char dn[64];
+        if (g_fav[k].dev[0] && fav_dev_name(g_fav[k].dev, dn, sizeof dn)) {       /* a MIDI favorite with its own output: its name (SC88 ...) instead of the badge "MIDI" */
+            fit_text(dn, FMT_BADGE_W - 6, 10.5f); float tw = text_width(dn, 10.5f);
+            rrect(x + 18, yy + 6, FMT_BADGE_W, 17, 4, alpha(FMT_COL[FMT_MIDI], isc ? 0.32f : 0.20f));
+            text(x + 18 + (FMT_BADGE_W - tw) / 2, yy + 8.5f, 10.5f, FMT_COL[FMT_MIDI], dn);
+            tx = x + 18 + FMT_BADGE_W + 7.0f;
+        } else tx = x + 18 + draw_fmt_badge_f(x + 18, yy + 6, fav_fmt(&g_fav[k]), isc);      /* the file format in its own colour, as in the other tabs */
+        float chw = 0;
+        char lab[128]; snprintf(lab, sizeof lab, "%s", g_fav[k].title); marquee_fit(lab, x + w - 44 - chw - tx, 14, isc ? 0 : 1, 100000 + k, isc || hv);
         text(tx, yy + 5, 14, isc ? TXT : DIM, lab);
         float xx = x + w - 38; int xhv = hit(xx, yy + 2, 26, rh - 6);
         if (hv || g_mobile) { if (xhv) rrect(xx, yy + 3, 26, rh - 8, 6, alpha(WARN, 0.22f)); text(xx + 7, yy + 5, 15, xhv ? WARN : alpha(WARN, 0.55f), "\xd7"); }
@@ -2341,7 +2351,7 @@ static void fav_rows(float x, float ry, float w, float rh, float sc, int vis_row
             ctx_favk = k; ctx_idx = -1; rclick = 0;
             ctx_x = (float)rclickx; ctx_y = (float)rclicky;
             if (ctx_x + CTX_W > view_w - 4) ctx_x = view_w - 4 - CTX_W;
-            if (ctx_y + 2 * CTX_ROW + 2 > view_h - 4) ctx_y = view_h - 4 - (2 * CTX_ROW + 2);
+            if (ctx_y + 3 * CTX_ROW + 2 > view_h - 4) ctx_y = view_h - 4 - (3 * CTX_ROW + 2);
             break;
         }
         if (my < ry - 2 || my >= ybot) onx = onrow = 0;                 /* (a row cut at the edge: only its visible part) */
@@ -2533,6 +2543,45 @@ static void midi_apply(int row) {                 /* row 0 = SoundFont, row i = 
     settings_save();
 #endif
 }
+static int fav_over; static char fav_base[96]; static int fav_base_hw;       /* a favorite's own output is in use: the output of the Setup window to come back to */
+static const char *fav_dev_name(const char *dev, char *out, size_t n) {      /* the name of an output: "SoundFont", the own label, or the port name */
+    if (!dev || !*dev) return NULL;
+    if (!strcmp(dev, "sf")) { snprintf(out, n, "SoundFont"); return out; }
+    const char *l = ml_get(dev); if (l) { snprintf(out, n, "%s", l); return out; }
+    for (int i = 0; i < ms_n; i++) if (!strcmp(ms_port[i].key, dev)) { snprintf(out, n, "%s", ms_port[i].client); return out; }
+    const char *a = strchr(dev, '|'); if (a) { const char *b = strchr(a + 1, '|'); snprintf(out, n, "%.*s", (int)(b ? b - a - 1 : strlen(a + 1)), a + 1); } else snprintf(out, n, "%s", dev);
+    return out;
+}
+static void fav_apply_dev(int k) {
+#ifndef __EMSCRIPTEN__
+    if (!NG_HWMIDI || k < 0 || k >= g_nfav || g_fav[k].id > 0) return;
+    const char *dev = g_fav[k].dev;
+    if (!dev[0] && !fav_over) return;
+    if (!fav_over) { fav_over = 1; fav_base_hw = g_midi_hw; snprintf(fav_base, sizeof fav_base, "%s", g_set_dev); }
+    const char *want = dev[0] ? dev : (fav_base_hw ? fav_base : "sf");       /* "" = the first port */
+    if (!dev[0]) fav_over = 0;
+    int on = 0;
+    if (g_dev) SDL_LockAudioDevice(g_dev);
+    midi_set_hardware(0, NULL);
+    if (strcmp(want, "sf")) {
+        MidiOutPort p[MS_MAX]; int n = midi_output_ports(p, MS_MAX);
+        if (!*want) on = midi_set_hardware(1, NULL);
+        else for (int i = 0; i < n; i++) if (!strcmp(p[i].key, want)) { on = midi_set_hardware(1, p[i].id); break; }
+    }
+    if (g_dev) SDL_UnlockAudioDevice(g_dev);
+    g_midi_hw = on;
+    if (!on && strcmp(want, "sf")) { snprintf(toast_txt, sizeof toast_txt, "MIDI device not found: SoundFont"); toast_t = 2.5f; }
+#else
+    (void)k;
+#endif
+}
+static int fav_ctx_acts(int k, int *act) {         /* the menu of a favorite: 0 Share, 2 Play on (a MIDI file), 1 Remove */
+    int n = 0; act[n++] = 0;
+    if (NG_HWMIDI && k >= 0 && k < g_nfav && g_fav[k].id == 0 && fav_fmt(&g_fav[k]) == FMT_MIDI) act[n++] = 2;
+    act[n++] = 1; return n;
+}
+static int fdev_k = -1; static float fdev_x, fdev_y;          /* the "Play on" menu of a favorite: its index (-1 = closed) and place */
+#define FDEV_W 280.0f
 #ifdef NG_HWMIDI_WIN
 static void midi_stream_toggle(void) {            /* Windows: plain midiOut <-> time-stamped midiStream; the open port is opened again */
     midi_hw_stream_set(!midi_hw_stream_get());
@@ -5104,14 +5153,30 @@ static void draw_info_tv(float x, float y, float w, float h) {
 
 static void draw_ctx_menu(void) {
     if (ctx_favk >= 0 && ctx_favk < g_nfav) {                              /* the menu of a favorite */
-        static const char *const fi[2] = { "Share", "Remove favorite" };
-        rrect(ctx_x - 1, ctx_y - 1, CTX_W + 2, 2 * CTX_ROW + 4, 9, alpha(EDGE, 0.9f));
-        rrect(ctx_x, ctx_y, CTX_W, 2 * CTX_ROW + 2, 8, CARDHI);
-        for (int j = 0; j < 2; j++) {
+        static const char *const fi[3] = { "Share", "Remove favorite", "Play on..." };
+        int act[3], n = fav_ctx_acts(ctx_favk, act);
+        rrect(ctx_x - 1, ctx_y - 1, CTX_W + 2, n * CTX_ROW + 4, 9, alpha(EDGE, 0.9f));
+        rrect(ctx_x, ctx_y, CTX_W, n * CTX_ROW + 2, 8, CARDHI);
+        for (int j = 0; j < n; j++) {
             float iy = ctx_y + 1 + j * CTX_ROW;
             int hv = mx >= ctx_x && mx < ctx_x + CTX_W && my >= iy && my < iy + CTX_ROW;
             if (hv) rrect(ctx_x + 3, iy + 2, CTX_W - 6, CTX_ROW - 4, 6, alpha(VC[0], 0.22f));
-            text(ctx_x + 14, iy + 7, 14, j == 1 ? (hv ? WARN : alpha(WARN, 0.75f)) : (hv ? TXT : DIM), fi[j]);
+            text(ctx_x + 14, iy + 7, 14, act[j] == 1 ? (hv ? WARN : alpha(WARN, 0.75f)) : (hv ? TXT : DIM), fi[act[j]]);
+        }
+    }
+    if (fdev_k >= 0 && fdev_k < g_nfav) {                                  /* "Play on": Default, SoundFont, every MIDI output; the chosen one is marked */
+        int nr = 2 + ms_n; float hgt = nr * CTX_ROW + 2;
+        rrect(fdev_x - 1, fdev_y - 1, FDEV_W + 2, hgt + 2, 9, alpha(EDGE, 0.9f));
+        rrect(fdev_x, fdev_y, FDEV_W, hgt, 8, CARDHI);
+        for (int j = 0; j < nr; j++) {
+            float iy = fdev_y + 1 + j * CTX_ROW;
+            int hv = mx >= fdev_x && mx < fdev_x + FDEV_W && my >= iy && my < iy + CTX_ROW;
+            const char *key = j == 0 ? "" : j == 1 ? "sf" : ms_port[j - 2].key;
+            char nm[80], lb[100];
+            if (j == 0) snprintf(nm, sizeof nm, "Default (Setup)"); else if (j == 1) snprintf(nm, sizeof nm, "SoundFont"); else { const char *l = ml_get(key); snprintf(nm, sizeof nm, "%s", l ? l : ms_port[j - 2].client); }
+            snprintf(lb, sizeof lb, "%s%s", !strcmp(g_fav[fdev_k].dev, key) ? "\xb7 " : "", nm); fit_text(lb, FDEV_W - 28, 14);
+            if (hv) rrect(fdev_x + 3, iy + 2, FDEV_W - 6, CTX_ROW - 4, 6, alpha(VC[0], 0.22f));
+            text(fdev_x + 14, iy + 7, 14, hv ? TXT : DIM, lb);
         }
     }
     if (ctx_idx >= 0 && ctx_idx < npl) {
@@ -5664,11 +5729,29 @@ static void iter(void) {
         if (click) { clickx = (int)(clickx * k); clicky = (int)(clicky * k); }
         if (rclick) { rclickx = (int)(rclickx * k); rclicky = (int)(rclicky * k); }
 #endif
-        if (ctx_favk >= 0 && click) {                        /* the menu of a favorite: Share copies the link, Remove favorite takes it out; any click closes it */
+        if (fdev_k >= 0 && click) {                          /* the "Play on" menu: a line chooses the output of the favorite; any click closes it */
             float cmx = g_mobile ? mx : (float)clickx, cmy = g_mobile ? my : (float)clicky;
-            if (ctx_favk < g_nfav && cmx >= ctx_x && cmx < ctx_x + CTX_W && cmy >= ctx_y && cmy < ctx_y + 2 * CTX_ROW + 2) {
-                int jj = (int)((cmy - ctx_y - 1) / CTX_ROW);
-                if (jj == 0) { if (g_fav[ctx_favk].id > 0) share_id(g_fav[ctx_favk].id); else share_path(g_fav[ctx_favk].path); } else if (jj == 1) fav_remove_k(ctx_favk);
+            int nr = 2 + ms_n;
+            if (fdev_k < g_nfav && cmx >= fdev_x && cmx < fdev_x + FDEV_W && cmy >= fdev_y && cmy < fdev_y + nr * CTX_ROW + 2) {
+                int jj = (int)((cmy - fdev_y - 1) / CTX_ROW);
+                if (jj >= 0 && jj < nr) {
+                    snprintf(g_fav[fdev_k].dev, sizeof g_fav[fdev_k].dev, "%s", jj == 0 ? "" : jj == 1 ? "sf" : ms_port[jj - 2].key);
+                    fav_save();
+                    char dn[64]; snprintf(toast_txt, sizeof toast_txt, "Plays on: %s", fav_dev_name(g_fav[fdev_k].dev, dn, sizeof dn) ? dn : "Default (Setup)"); toast_t = 2.2f;
+                    if (cur >= 0 && fav_find_entry(cur) == fdev_k) fav_apply_dev(fdev_k);       /* the song of this favorite is playing: the output changes now */
+                }
+            }
+            fdev_k = -1; click = 0; lp_swallow = 1;
+        }
+        if (rclick && fdev_k >= 0) fdev_k = -1;
+        if (ctx_favk >= 0 && click) {                        /* the menu of a favorite: Share copies the link, Play on opens the output list, Remove favorite takes it out; any click closes it */
+            float cmx = g_mobile ? mx : (float)clickx, cmy = g_mobile ? my : (float)clicky;
+            int act[3], na = ctx_favk < g_nfav ? fav_ctx_acts(ctx_favk, act) : 0;
+            if (ctx_favk < g_nfav && cmx >= ctx_x && cmx < ctx_x + CTX_W && cmy >= ctx_y && cmy < ctx_y + na * CTX_ROW + 2) {
+                int jj = (int)((cmy - ctx_y - 1) / CTX_ROW), j = jj >= 0 && jj < na ? act[jj] : -1;
+                if (j == 0) { if (g_fav[ctx_favk].id > 0) share_id(g_fav[ctx_favk].id); else share_path(g_fav[ctx_favk].path); }
+                else if (j == 1) fav_remove_k(ctx_favk);
+                else if (j == 2) { ms_refresh(); fdev_k = ctx_favk; fdev_x = ctx_x; fdev_y = ctx_y; if (fdev_x + FDEV_W > view_w - 4) fdev_x = view_w - 4 - FDEV_W; float hh = (2 + ms_n) * CTX_ROW + 2; if (fdev_y + hh > view_h - 4) fdev_y = view_h - 4 - hh; }
             }
             ctx_favk = -1; click = 0; lp_swallow = 1;
         }
