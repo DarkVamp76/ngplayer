@@ -2023,7 +2023,38 @@ static int chip_kind_song(const Song *sg) {                    /* MIDI: the blac
     if (song_fm_in_sample_format(sg)) return 8;                        /* FM in a format that can also hold samples (S3M with AdLib instruments): the Sound Blaster AWE32 (OPL3 and wavetable); the pure FM formats keep the AdLib Gold */
     return chip_kind_of(song_format(sg), song_channels(sg));
 }
-static int chip_kind(void) { return chip_kind_song(g_song); }
+/* "MT32" in the title, the file name, the folders of the path or the name of the MIDI interface that plays it: the file is meant for the Roland MT-32 (the black module, "best played on MT-32"),
+ * also when the file itself does not say so. Spaces, dashes and case do not matter (MT-32, mt 32, MT32). */
+static int has_mt32(const char *t) {
+    char n[600]; size_t k = 0;
+    for (; t && *t && k + 1 < sizeof n; t++) if (isalnum((unsigned char)*t)) n[k++] = (char)tolower((unsigned char)*t);
+    n[k] = 0; return strstr(n, "mt32") != NULL;
+}
+static const char *ml_get(const char *key);
+static int mt32_port_in_use(void) {                  /* the MIDI output in use is an interface called MT32 (its own label, or the name of the port) */
+#if NG_HWMIDI
+    if (!midi_hardware_on()) return 0;
+    static char oid[32]; static int res; const char *id = midi_output_id();
+    if (strcmp(oid, id)) {
+        snprintf(oid, sizeof oid, "%s", id); res = has_mt32(midi_output_name());
+        MidiOutPort p[16]; int n = midi_output_ports(p, 16);
+        for (int i = 0; i < n && !res; i++) if (!strcmp(p[i].id, id)) { const char *l = ml_get(p[i].key); res = has_mt32(p[i].client) || has_mt32(p[i].label) || (l && has_mt32(l)); }
+    }
+    return res;
+#else
+    return 0;
+#endif
+}
+static int mt32_hint(void) {
+    if (!g_song || !song_is_midi(g_song)) return 0;
+    static const Song *cs; static int cc = -2, cr; static char coid[32]; const char *oid = NG_HWMIDI && midi_hardware_on() ? midi_output_id() : "";
+    if (cs != g_song || cc != cur || strcmp(coid, oid)) {
+        cs = g_song; cc = cur; snprintf(coid, sizeof coid, "%s", oid);
+        cr = (cur >= 0 && cur < npl && (has_mt32(pl[cur].label) || has_mt32(pl[cur].path))) || has_mt32(song_title(g_song)) || mt32_port_in_use();
+    }
+    return cr;
+}
+static int chip_kind(void) { return g_song && mt32_hint() ? 7 : chip_kind_song(g_song); }
 #include "card3d.inc"
 /* The display of the MT-32 module: the title of the MIDI file in its 2 x 20 character LCD. The front picture of the module (the baked panel with an empty green display) is drawn into a render
  * target and the characters on top of it, in the cells of a character LCD; the 3D card uses that target as its front picture instead of the baked one. Done again when the title changes. */
@@ -5132,8 +5163,8 @@ static void draw_info_tv(float x, float y, float w, float h) {
     if (isong != g_song || icur != cur) {
         isong = g_song; icur = cur; song_info(g_song, &isi);
         snprintf(ilabel, sizeof ilabel, "%s", isi.title[0] ? isi.title : (cur >= 0 ? pl[cur].label : ""));
-        ikind = chip_kind_song(g_song);
     }
+    ikind = chip_kind();                                                    /* (every frame: the output can change what the file is meant for) */
     { const char *tc = getenv("NGPLAYER_TEST_CHIP"); if (tc) ikind = atoi(tc); }          /* test hook: another card kind (0 = Paula strip, 1 .. 5 the 3D cards) */
     /* the room: the sound card (swinging) takes the left part at the largest size that fits, the text column the rest, centred in the height */
     const float top = 40;
