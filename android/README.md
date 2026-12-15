@@ -7,4 +7,4 @@ export ANDROID_HOME=$HOME/Android/Sdk SDL2_SRC=/path/to/SDL2-2.32.10
 cd android && ./gradlew assembleDebug        # app/build/outputs/apk/debug/app-debug.apk (arm64-v8a, x86_64)
 ```
 
-Settings go to the internal storage, the music folder is `<app folder on the shared storage>/Music`. Not done yet: safe-area insets, file picker (Storage Access Framework), MIDI SoundFont, media notification.
+Settings go to the internal storage, the music folder is `<app folder on the shared storage>/Music`. Safe-area insets and the system file dialog (picked files are copied into that folder) are in. Not done yet: MIDI SoundFont, media notification, release signing.
