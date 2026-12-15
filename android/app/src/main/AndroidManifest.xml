@@ -5,7 +5,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <application android:label="ngPlayer" android:icon="@mipmap/ic_launcher" android:allowBackup="true" android:hardwareAccelerated="true">
+    <application android:label="ngPlayer" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:allowBackup="true" android:hardwareAccelerated="true">
         <activity android:name=".NgActivity" android:exported="true" android:label="ngPlayer"
             android:configChanges="orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:launchMode="singleTask" android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
