@@ -15,6 +15,7 @@ add_subdirectory("${SDL2_SRC}" sdl2)
 set(SRC
   "${NG}/src/main.c"
   "${NG}/src/gfx_gl.c"
+  "${NG}/src/android_glue.c"
   "${NG}/src/song.c"
   "${NG}/src/net.c"
   "${NG}/src/core/replay.c"

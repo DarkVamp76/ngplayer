@@ -57,6 +57,19 @@ static const col VC[3] = { { 0.24f, 0.88f, 1.0f, 1 }, { 1.0f, 0.36f, 0.80f, 1 },
 static const col OKC = { 0.35f, 0.95f, 0.55f, 1 };
 static const col WARN = { 1.0f, 0.45f, 0.35f, 1 };
 
+/* the touch operating systems (iOS, Android): the phone layout, no volume slider (the device has its buttons), import buttons, finger drag */
+#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
+#define NG_TOUCHOS 1
+#else
+#define NG_TOUCHOS 0
+#endif
+#ifdef __ANDROID__
+int android_safe_insets(float *l, float *t, float *r, float *b);    /* android_glue.c: the system bars and the display cutout in pixels */
+void android_pick_files(void);                                       /* android_glue.c: the system file dialog; the chosen files arrive as drop events */
+#define ios_safe_insets(w, l, t, r, b) android_safe_insets(l, t, r, b)
+#define ios_pick_files android_pick_files
+#endif
+
 /* ================================================================== Audio / Zustand */
 #ifdef __EMSCRIPTEN__
 #define AUDIO_SAMPLES 2048
@@ -1304,7 +1317,7 @@ static void draw_pattern(float x, float y, float w, float h) {
     if (vis < 1) vis = 1;
     if (vis > nch) vis = nch;
     pat_visch = vis;
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_TOUCHOS
     {                                                         /* iOS (iPhone, iPad, Duo): a finger moves the columns sideways (the number bar above stays for taps = mute) */
         static int pd, ch_start; static float px0;
         int inside = mx >= x && mx < x + w && my >= y + 34 + (duo_pat ? 52 : 0) + 26 && my < y + h;
@@ -1770,14 +1783,14 @@ static void draw_logo(float x, float y, float s) {
     rrect(x + 26 * k, y + 140 * k, 124 * k, 3 * k, 1.5f * k, alpha(cy, 0.35f));
 }
 #define TAGLINE "Ultimate Tracker Player"      /* the same line in every version (Linux, Web, iOS, macOS) */
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__ANDROID__)
 /* Apple versions: no wax seal with the version number. On iOS its place (top right corner of the card) takes the AirPlay button: a native view
  * (AVRoutePickerView, see ios_glue.m) put over the window; here only the round background is drawn and the place is remembered for the frame. */
 static float g_ap_x, g_ap_y, g_ap_r; static int g_ap_seen;
-#if TARGET_OS_IPHONE
+#if TARGET_OS_IPHONE || defined(__ANDROID__)
 static void ma_show(int on);
 /* Two round buttons for the iPhone / iPad (no menu bar, no keyboard shortcut): 0 = open files from the device (the document picker), 1 = enter a Mod Archive ID */
-#if !TARGET_OS_TV
+#if defined(__APPLE__) && !TARGET_OS_TV
 static void spatial_cycle(void); extern volatile int xxm_stem_n; int ios_spatial_active(void);
 static void draw_surround_btn(float cx, float cy, float r) {          /* four small speakers round a centre point; lit while the 3D mixer is on */
     int hv = hit(cx - r, cy - r, 2 * r, 2 * r), on = ios_spatial_active();
@@ -2253,7 +2266,7 @@ static void pl_remove(int i) {
     if (i < 0 || i >= npl) return;
     sw_idx = -1; sw_off = sw_tgt = 0;
     if (i == cur) { if (pl_count_tab(pl[i].ma_id > 0) > 1) next_prev(1); else { unload(); cur = -1; } }
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_TOUCHOS
     if (pl[i].ma_id > 0 && pl[i].path && strstr(pl[i].path, "/modarchive/")) unlink(pl[i].path);      /* a kept download goes with its entry */
 #endif
     free(pl[i].path); free(pl[i].key);
@@ -3791,7 +3804,7 @@ static void draw_ui(double t) {
         text(x + 18, y + 14, 13, TXT, "PLAYLIST");
         char cnt[32]; snprintf(cnt, sizeof cnt, "%d", npl);
         text_right(x + w - 18, y + 14, 13, DIM, cnt);
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_TOUCHOS
         draw_import_btn(x + w - 62, y + 21, 12, 1);       /* iPad: open files, Mod Archive ID, in the head of the list */
         draw_import_btn(x + w - 92, y + 21, 12, 0);
 #endif
@@ -4052,7 +4065,7 @@ static void draw_ui(double t) {
             text(bx + 190, cy - 20, 12, FAINT, l1);
             text(bx + 190, cy + 2, 12, FAINT, l2);
         }
-#if !(defined(__APPLE__) && TARGET_OS_IPHONE)                /* no volume slider on iOS: the device has its buttons */
+#if !NG_TOUCHOS                /* no volume slider on iOS: the device has its buttons */
         draw_setup_button(sgx, cy, 1);
         text(vx - 44, cy - 8, 12, DIM, "VOL");
         rrect(vx, cy - 3, vw, 6, 3, alpha(FAINT, 0.35f));
@@ -4295,7 +4308,7 @@ static void draw_ui_portrait(float W, float H) {
     int novis = 0;                                    /* many voices and the height runs out: only the channels, no visualisation, the whole room goes to the list */
     if ((g_song && song_channels(g_song) >= 36 && !NG_TV) || avail - oh - M < 150) { novis = 1; oh = avail; }       /* 36 voices or more: always only the channels */
     if (oh < 40) oh = 40;
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_TOUCHOS
     if (oh < 146 && !g_duo) oh = 146;                 /* room for the AirPlay button and the three buttons below it (open, import, surround) */
 #endif
     view_update();
@@ -4305,13 +4318,13 @@ static void draw_ui_portrait(float W, float H) {
         draw_playlist_overlay(M, cy0, awf, sy + sh - cy0);  /* the transport bar below (LIST) still gets its click; the whole width (the header row keeps clear of the status column itself) */
     } else {
         draw_overview(M, cy0, aw, oh);
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__ANDROID__)
         if (!g_duo && !NG_TV) {                               /* (the Duo has them in the wide bar) */
         draw_apple_corner(M + aw - 24, cy0 + 24, 18);
-#if TARGET_OS_IPHONE
+#if TARGET_OS_IPHONE || defined(__ANDROID__)
         draw_import_btn(M + aw - 24, cy0 + 60, 14, 0);       /* below the AirPlay button: open files, Mod Archive ID */
         draw_import_btn(M + aw - 24, cy0 + 94, 14, 1);
-#if !TARGET_OS_TV
+#if defined(__APPLE__) && !TARGET_OS_TV
         draw_surround_btn(M + aw - 24, cy0 + 128, 14);
 #endif
 #endif
@@ -4331,7 +4344,7 @@ static void draw_ui_portrait(float W, float H) {
             else draw_pattern(M, cy0 + oh + M, aw, avail - oh - M);
         }
         float chy = novis ? cy0 + oh - 34 : cy0 + oh + M + (avail - oh - M) - 34;   /* without the visualisation the chips sit in the lower right corner of the channels card */
-#if !(defined(__APPLE__) && TARGET_OS_IPHONE)           /* iOS has them in the bar (they were hidden with the list open) */
+#if !NG_TOUCHOS           /* iOS has them in the bar (they were hidden with the list open) */
         if (!NG_TV) { draw_rand_chip(M + aw - 56, chy, 44);
         draw_rpt_chip(M + aw - 106, chy, 44); }       /* RND (and RPT left of it) in the lower right corner of the pattern / orb card */
 #endif
@@ -4377,10 +4390,10 @@ static void draw_ui_portrait(float W, float H) {
             if (clicked(lx, cy - 16, lw, 32)) { g_plopen = !g_plopen; click = 0; }
         }
         draw_dice(bx + 266, cy, 13.0f);           /* random dice (portrait: right of LIST), big enough for a finger */
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_TOUCHOS
         draw_rpt_chip(bx + 296, cy - 11, 38); draw_rand_chip(bx + 340, cy - 11, 38);       /* RPT and RND in the bar (the room of the volume slider): reachable with the list open, too */
 #endif
-#if !(defined(__APPLE__) && TARGET_OS_IPHONE)                /* no volume slider on iOS: the device has its buttons */
+#if !NG_TOUCHOS                /* no volume slider on iOS: the device has its buttons */
         if (NG_HWMIDI) draw_setup_button(bx + 296, cy, 0);
         float vx = bx + (NG_HWMIDI ? 346 : 306), vw = bw - (NG_HWMIDI ? 346 : 306) - 22;
         rrect(vx, cy - 3, vw, 6, 3, alpha(FAINT, 0.35f));
@@ -4577,7 +4590,7 @@ static void settings_save(void) {
 static void view_persist(void) {
 #ifdef __EMSCRIPTEN__
     web_view_set(g_vmode);
-#elif defined(__APPLE__) && TARGET_OS_IPHONE
+#elif NG_TOUCHOS
     settings_save();                                     /* the app is never ended cleanly on iOS: write it when the view changes */
 #endif
 }
@@ -5479,6 +5492,8 @@ static void audio_watch(void) {
     if (!should || g_cb_seq != last_seq) { last_seq = g_cb_seq; last_t = tn; return; }
     if (tn - last_t > 2000 && tn - last_try > 5000) { last_try = tn; last_t = tn; net_log("audio callback stands still, reopening the output"); audio_recover(); }
 }
+#endif
+#if NG_TOUCHOS
 /* The titles of the kept Mod Archive modules (the entries of the list read from Documents/Music/modarchive at the start are only called "ModArchive #id"): a worker thread opens one
  * module after the other and reads its title; the main loop puts the titles into the labels. The thread works on its own copy of the paths and IDs. */
 #define TQN 256
@@ -5508,6 +5523,8 @@ static void ma_titles_apply(void) {
         for (int i = 0; i < npl; i++)
             if (pl[i].ma_id == tq[done].id && !strncmp(pl[i].label, "ModArchive #", 12)) snprintf(pl[i].label, sizeof pl[i].label, "%s", tq[done].t);
 }
+#endif
+#if defined(__APPLE__) && TARGET_OS_IPHONE
 /* the first song after a start in the background: the first entry of the list, or a random module */
 static void ios_start_idle(void) {
     if (g_song || ma_busy()) return;
@@ -5753,6 +5770,9 @@ static void iter(void) {
         ios_media_sync();
         if (g_bg) { ma_poll(); if (!shot) song_end_advance(); SDL_Delay(100); return; }      /* in the background: no drawing, the sound goes on; ma_poll takes over a finished download (no GPU needed), else the next random module never starts */
 #endif
+#ifdef __ANDROID__
+        ma_titles_apply();
+#endif
 #if defined(__APPLE__) && TARGET_OS_OSX
         mac_media_sync();
 #endif
@@ -5761,8 +5781,10 @@ static void iter(void) {
         gfx_drawable_size(win, &dw, &dh);
         int fdw = dw, fdh = dh, vpx = 0, vpy = 0;      /* the whole framebuffer; dw/dh become the part the UI is laid out in */
         int dc_r = 0, dc_b = 0;                          /* iPhone Duo closed: the right inset (status column) and the part of the bottom inset the layout may use */
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_TOUCHOS
+#ifndef __ANDROID__
         g_duo = ios_hinge_status(win) >= 2 && ww > wh;               /* iPhone Duo opened: the hinge is open and the picture is wide; it uses the whole window (time and Wi-Fi lie over it) */
+#endif
         {   /* iOS: keep the UI out of the notch / Dynamic Island, the home bar and the rounded corners (insets in points, from ios_glue.m: SDL2 has no safe-area API) */
             float il, it, ir, ib;
             if (!g_duo && ww > 0 && wh > 0 && !ios_safe_insets(win, &il, &it, &ir, &ib)) {
@@ -5837,7 +5859,7 @@ static void iter(void) {
              * turns rclickx/rclicky into view units again. */
             rclick = 1; rclickx = k > 0 ? (int)(mx / k) : lp_x; rclicky = k > 0 ? (int)(my / k) : lp_y;
         }
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_TOUCHOS
         /* iOS: the event coordinates know nothing of the safe area (and are not reliable for touches): the tap is where the pointer is now (mx, my, already in view units) */
         if (click) { clickx = (int)mx; clicky = (int)my; }
         if (rclick) { rclickx = (int)mx; rclicky = (int)my; }
@@ -6012,6 +6034,17 @@ int main(int argc, char **argv) {
 #endif
         else add_path(argv[i], 0);
     }
+#ifdef __ANDROID__
+    {   /* Android: the music folder of the app (Android/data/<app>/files/Music, visible over USB) holds the picked files and the kept Mod Archive downloads */
+        char dp[1100], ma[1200]; const char *h = getenv("HOME");
+        if (h && *h) {
+            snprintf(dp, sizeof dp, "%s/Music", h); snprintf(ma, sizeof ma, "%s/modarchive", dp); mkdir(ma, 0755);
+            setenv("NGPLAYER_MA_DIR", ma, 1);
+            if (!npl) add_path(dp, 0);
+            ma_titles_start();
+        }
+    }
+#endif
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     {   /* iOS: the downloads of the Mod Archive are kept in Documents/Music/modarchive until the user removes them; log and temporary files go to Library/Caches */
         char dp[1024], ma[1100]; const char *h = getenv("HOME");
@@ -6079,7 +6112,7 @@ int main(int argc, char **argv) {
         g_midi_hw = 0;
         if (NG_HWMIDI && g_conf_midi == 1) { snprintf(toast_txt, sizeof toast_txt, "MIDI hardware not found: SoundFont"); toast_t = 3.0f; }
     }           /* the last session played MIDI files on hardware: connect again (not found: the SoundFont) */
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_TOUCHOS
     g_vol = 1.0f;                                                  /* iOS: no slider, the volume is the device's (the buttons, the control centre) */
 #endif
 #if defined(__APPLE__) && TARGET_OS_TV
@@ -6120,7 +6153,7 @@ int main(int argc, char **argv) {
     g_vmode = web_view_get(); g_rand = web_rand_get(); g_rpt = web_rpt_get(); if (g_rpt) g_rand = 0;
     emscripten_async_call(bg_tick, NULL, 400);
 #endif
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+#if NG_TOUCHOS
     g_mobile = 1;                                              /* iOS: the touch layout */
 #endif
     if (getenv("NGPLAYER_TEST_MOBILE")) g_mobile = 1;        /* test hook: touch layout on the desktop */
