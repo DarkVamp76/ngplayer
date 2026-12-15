@@ -68,6 +68,9 @@ int android_safe_insets(float *l, float *t, float *r, float *b);    /* android_g
 void android_pick_files(void);                                       /* android_glue.c: the system file dialog; the chosen files arrive as drop events */
 #define ios_safe_insets(w, l, t, r, b) android_safe_insets(l, t, r, b)
 #define ios_pick_files android_pick_files
+void android_media_update(const char *title, const char *artist, const char *album, int playing, double pos, double dur);   /* android_glue.c: the media notification (lock screen, headset buttons) */
+int android_media_poll(void);                                        /* android_glue.c: a command of the notification: 0 play, 1 pause, 2 next, 3 previous, -1 none */
+static volatile int g_bg;                                            /* the app is not in front: no drawing, the sound goes on (foreground service) */
 #endif
 
 /* ================================================================== Audio / Zustand */
@@ -5524,6 +5527,29 @@ static void ma_titles_apply(void) {
             if (pl[i].ma_id == tq[done].id && !strncmp(pl[i].label, "ModArchive #", 12)) snprintf(pl[i].label, sizeof pl[i].label, "%s", tq[done].t);
 }
 #endif
+#ifdef __ANDROID__
+/* The media notification (Java: NgService): title, artist, state; its buttons (and the headset) come back as commands. */
+static void android_media_sync(void) {
+    ma_titles_apply();
+    int c; while ((c = android_media_poll()) >= 0) {
+        if (c == 0) { if (g_ended) { if (cur >= 0) play_index_sub(cur, g_open_sub); } else g_paused = 0; }
+        else if (c == 1) g_paused = 1;
+        else if (c == 2) next_user(1);
+        else if (c == 3) next_user(-1);
+    }
+    static char mt[160], ma[96], mb[96]; static int mp = -1; static Uint32 mt0;
+    const char *t = (cur >= 0 && cur < npl) ? pl[cur].label : "ngPlayer";
+    int now = g_song && !g_paused && !g_ended;
+    char artist[96] = "", album[96] = "";
+    if (g_song) { header_sub(artist, sizeof artist); snprintf(album, sizeof album, "%s \xc2\xb7 %d channels", song_format(g_song), song_channels(g_song)); }
+    Uint32 tn = SDL_GetTicks();
+    int newsong = strcmp(t, mt) || strcmp(artist, ma) || strcmp(album, mb);
+    if (now != mp || newsong || tn - mt0 > 15000) {
+        mp = now; mt0 = tn; snprintf(mt, sizeof mt, "%s", t); snprintf(ma, sizeof ma, "%s", artist); snprintf(mb, sizeof mb, "%s", album);
+        android_media_update(mt, ma, mb, now, (double)g_frames / g_rate, 0);
+    }
+}
+#endif
 #if defined(__APPLE__) && TARGET_OS_IPHONE
 /* the first song after a start in the background: the first entry of the list, or a random module */
 static void ios_start_idle(void) {
@@ -5645,6 +5671,10 @@ static void iter(void) {
         while (SDL_PollEvent(&e)) {
             switch (e.type) {
             case SDL_QUIT: running = 0; break;
+#ifdef __ANDROID__
+            case SDL_APP_WILLENTERBACKGROUND: case SDL_APP_DIDENTERBACKGROUND: g_bg = 1; break;
+            case SDL_APP_DIDENTERFOREGROUND: g_bg = 0; break;
+#endif
 #if defined(__APPLE__) && TARGET_OS_IPHONE
             case SDL_APP_WILLENTERBACKGROUND: case SDL_APP_DIDENTERBACKGROUND: g_bg = 1; break;
             case SDL_APP_DIDENTERFOREGROUND: g_bg = 0; ios_audio_longform(); break;
@@ -5771,7 +5801,8 @@ static void iter(void) {
         if (g_bg) { ma_poll(); if (!shot) song_end_advance(); SDL_Delay(100); return; }      /* in the background: no drawing, the sound goes on; ma_poll takes over a finished download (no GPU needed), else the next random module never starts */
 #endif
 #ifdef __ANDROID__
-        ma_titles_apply();
+        android_media_sync();
+        if (g_bg) { ma_poll(); if (!shot) song_end_advance(); SDL_Delay(100); return; }      /* in the background: no drawing, the sound goes on */
 #endif
 #if defined(__APPLE__) && TARGET_OS_OSX
         mac_media_sync();
@@ -6085,6 +6116,9 @@ int main(int argc, char **argv) {
 #ifdef __EMSCRIPTEN__
     /* Tastatur nur vom Canvas, damit HTML-Eingabefelder der Seite (Mod-Archive-Dialog) normal funktionieren */
     SDL_SetHint(SDL_HINT_EMSCRIPTEN_KEYBOARD_ELEMENT, "#canvas");
+#endif
+#ifdef __ANDROID__
+    SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0");         /* Android: the app goes on when it is not in front (the foreground service keeps it alive), the sound too */
 #endif
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");          /* iOS: audio session "playback" (keeps playing with the screen locked, with the background mode "audio") */

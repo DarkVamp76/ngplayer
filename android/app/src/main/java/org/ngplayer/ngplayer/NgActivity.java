@@ -19,6 +19,24 @@ import org.libsdl.app.SDLActivity;
 public class NgActivity extends SDLActivity {
     private static final int REQ_PICK = 4711;
 
+    @Override protected void onCreate(android.os.Bundle b) {
+        super.onCreate(b);
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[] { "android.permission.POST_NOTIFICATIONS" }, 7);      /* the media notification (lock screen controls) */
+    }
+
+    /** The media notification (foreground service): title, artist, album, playing, position and length in ms. */
+    public void mediaUpdate(String title, String artist, String album, boolean playing, long pos, long dur) {
+        Intent i = new Intent(this, NgService.class).setAction("update").putExtra("title", title).putExtra("artist", artist)
+            .putExtra("album", album).putExtra("playing", playing).putExtra("pos", pos).putExtra("dur", dur);
+        try { if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i); } catch (Throwable t) { }
+    }
+
+    /** A command of the notification or the headset: 0 play, 1 pause, 2 next, 3 previous, -1 none. */
+    public int mediaPoll() { Integer c = NgService.cmds.poll(); return c == null ? -1 : c; }
+
+    @Override protected void onDestroy() { stopService(new Intent(this, NgService.class)); super.onDestroy(); }
+
     @Override protected String[] getLibraries() { return new String[] { "SDL2", "main" }; }
 
     /** {left, top, right, bottom} in pixels: system bars and display cutout (the window runs edge to edge). */
