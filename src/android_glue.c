@@ -31,3 +31,44 @@ void android_pick_files(void) {
     (*env)->DeleteLocalRef(env, cls); (*env)->DeleteLocalRef(env, act);
 }
 #endif
+
+#ifdef __ANDROID__
+#include <string.h>
+/* NewStringUTF wants valid (modified) UTF-8; labels come from module files and may be anything: invalid text becomes ASCII with '?' */
+static void clean_utf8(const char *in, char *out, size_t n) {
+    size_t o = 0; const unsigned char *p = (const unsigned char *)(in ? in : "");
+    while (*p && o + 5 < n) {
+        int len = *p < 0x80 ? 1 : (*p >> 5) == 6 ? 2 : (*p >> 4) == 14 ? 3 : 0, ok = len > 0;
+        for (int k = 1; ok && k < len; k++) if ((p[k] & 0xC0) != 0x80) ok = 0;
+        if (ok && len == 1 && *p < 0x20) ok = 0;
+        if (ok) { memcpy(out + o, p, (size_t)len); o += (size_t)len; p += len; } else { out[o++] = '?'; p++; }
+    }
+    out[o] = 0;
+}
+
+void android_media_update(const char *title, const char *artist, const char *album, int playing, double pos, double dur) {
+    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv(); jobject act = (jobject)SDL_AndroidGetActivity();
+    if (!env || !act) return;
+    jclass cls = (*env)->GetObjectClass(env, act);
+    jmethodID m = (*env)->GetMethodID(env, cls, "mediaUpdate", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZJJ)V");
+    if (m) {
+        char a[400], b[300], c[300]; clean_utf8(title, a, sizeof a); clean_utf8(artist, b, sizeof b); clean_utf8(album, c, sizeof c);
+        jstring ja = (*env)->NewStringUTF(env, a), jb = (*env)->NewStringUTF(env, b), jc = (*env)->NewStringUTF(env, c);
+        (*env)->CallVoidMethod(env, act, m, ja, jb, jc, (jboolean)(playing != 0), (jlong)(pos * 1000.0), (jlong)(dur * 1000.0));
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        (*env)->DeleteLocalRef(env, ja); (*env)->DeleteLocalRef(env, jb); (*env)->DeleteLocalRef(env, jc);
+    }
+    (*env)->DeleteLocalRef(env, cls); (*env)->DeleteLocalRef(env, act);
+}
+
+int android_media_poll(void) {
+    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv(); jobject act = (jobject)SDL_AndroidGetActivity();
+    int r = -1;
+    if (!env || !act) return -1;
+    jclass cls = (*env)->GetObjectClass(env, act);
+    jmethodID m = (*env)->GetMethodID(env, cls, "mediaPoll", "()I");
+    if (m) { r = (int)(*env)->CallIntMethod(env, act, m); if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); r = -1; } }
+    (*env)->DeleteLocalRef(env, cls); (*env)->DeleteLocalRef(env, act);
+    return r;
+}
+#endif
