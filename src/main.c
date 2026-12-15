@@ -5971,6 +5971,17 @@ static void iter(void) {
 
 int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--version")) { printf("ngPlayer %s\n", NGPLAYER_VERSION); return 0; }
+#ifdef __ANDROID__
+    {   /* Android has no HOME: settings, favorites and the list go to the internal storage of the app, the music folder is the app's folder on the shared storage (HOME/Music) */
+        const char *in = SDL_AndroidGetInternalStoragePath(), *ex = SDL_AndroidGetExternalStoragePath(); char b[1100];
+        if (in) {
+            setenv("HOME", ex ? ex : in, 1);
+            snprintf(b, sizeof b, "%s/config", in); mkdir(b, 0755); setenv("XDG_CONFIG_HOME", b, 1);
+            snprintf(b, sizeof b, "%s/cache", in); mkdir(b, 0755); setenv("XDG_CACHE_HOME", b, 1);
+        }
+        if (ex) { snprintf(b, sizeof b, "%s/Music", ex); mkdir(b, 0755); }
+    }
+#endif
     shot = NULL;
     shot_frames = 90;
 #ifdef _WIN32
