@@ -1,5 +1,11 @@
 plugins { id 'com.android.application' }
 
+// Release signing: the upload key and its passwords live outside the repository (default ~/.config/ngbuild/android/keystore.properties,
+// or the file named by NG_KEYSTORE_PROPS). Without the file, the release build is simply unsigned.
+def ksFile = new File(System.getenv('NG_KEYSTORE_PROPS') ?: "${System.getProperty('user.home')}/.config/ngbuild/android/keystore.properties")
+def ks = new Properties()
+if (ksFile.exists()) ksFile.withInputStream { ks.load(it) }
+
 android {
     namespace 'org.ngplayer.ngplayer'
     compileSdk 35
@@ -13,6 +19,17 @@ android {
         externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static' } }
     }
     externalNativeBuild { cmake { path 'jni/CMakeLists.txt' } }
-    buildTypes { release { minifyEnabled false } }
+    signingConfigs {
+        if (ks.containsKey('storeFile')) release {
+            storeFile file(ks['storeFile']); storePassword ks['storePassword']; keyAlias ks['keyAlias']; keyPassword ks['keyPassword']
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (ks.containsKey('storeFile')) signingConfig signingConfigs.release
+            ndk { debugSymbolLevel 'SYMBOL_TABLE' }
+        }
+    }
     lint { abortOnError false }
 }
