@@ -35,6 +35,34 @@ public class NgActivity extends SDLActivity {
     /** A command of the notification or the headset: 0 play, 1 pause, 2 next, 3 previous, -1 none. */
     public int mediaPoll() { Integer c = NgService.cmds.poll(); return c == null ? -1 : c; }
 
+    /** HTTP(S) GET into a file (the downloads of the Mod Archive, called from native threads): 0 ok, 22 HTTP error, -1 other. */
+    public static int httpGet(String url, String path, int timeoutS) {
+        long end = System.currentTimeMillis() + (timeoutS > 0 ? timeoutS : 30) * 1000L;
+        try {
+            for (int hop = 0; hop < 6; hop++) {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                c.setInstanceFollowRedirects(false);
+                c.setConnectTimeout(8000);
+                int left = (int) (end - System.currentTimeMillis());
+                if (left <= 0) return -1;
+                c.setReadTimeout(left);
+                c.setRequestProperty("User-Agent", "ngPlayer/0.1");
+                int code = c.getResponseCode();
+                if (code >= 300 && code < 400 && c.getHeaderField("Location") != null) {
+                    url = new java.net.URL(new java.net.URL(url), c.getHeaderField("Location")).toString(); c.disconnect(); continue;
+                }
+                if (code >= 400) { c.disconnect(); return 22; }
+                try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(path)) {
+                    byte[] b = new byte[65536]; int n;
+                    while ((n = in.read(b)) > 0) { if (System.currentTimeMillis() > end) { c.disconnect(); new File(path).delete(); return -1; } out.write(b, 0, n); }
+                }
+                c.disconnect();
+                return 0;
+            }
+        } catch (Throwable t) { new File(path).delete(); }
+        return -1;
+    }
+
     @Override protected void onDestroy() { stopService(new Intent(this, NgService.class)); super.onDestroy(); }
 
     @Override protected String[] getLibraries() { return new String[] { "SDL2", "main" }; }

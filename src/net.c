@@ -58,7 +58,22 @@ int net_get(const char *url, const char *dest, int timeout_s) { (void)url; (void
 #elif (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(NG_NET_NATIVE)
 /* iOS and the sandboxed macOS app (-DNG_NET_NATIVE): there is no fork/exec of curl. net_have_curl() and net_get() are provided by the app (NSURLSession, same contract as below). */
 #else
-#ifdef _WIN32
+#ifdef __ANDROID__
+/* Android: no curl program; the download runs in Java (HttpURLConnection, NgActivity.httpGet) over JNI, see android_glue.c. A running download is not
+ * cancelled by net_cancel, it ends by its timeouts (8 s to connect, the given limit in total). */
+int android_http_get(const char *url, const char *out, int timeout_s);
+int net_have_curl(void) { return 1; }
+static int run_curl(char *const argv[]) {
+    const char *url = NULL, *out = NULL; int tmo = 30;
+    for (int i = 0; argv[i]; i++) {
+        if (!strcmp(argv[i], "-o") && argv[i + 1]) out = argv[++i];
+        else if (!strcmp(argv[i], "--max-time") && argv[i + 1]) tmo = atoi(argv[++i]);
+        else url = argv[i];
+    }
+    if (!url || !out || net_cancel) return -1;
+    return android_http_get(url, out, tmo);
+}
+#elif defined(_WIN32)
 /* Windows: WinINet instead of the curl program (works without curl.exe, also under Wine) */
 int net_have_curl(void) { return 1; }
 static int run_curl(char *const argv[]) {                 /* the curl call of net_get: url = the last argument, file = after -o, timeout = after --max-time */

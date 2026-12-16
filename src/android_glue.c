@@ -72,3 +72,22 @@ int android_media_poll(void) {
     return r;
 }
 #endif
+
+#ifdef __ANDROID__
+/* HTTP(S) GET into a file (called from the download threads): 0 = ok, 22 = HTTP error, -1 = other */
+int android_http_get(const char *url, const char *out, int timeout_s) {
+    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv(); jobject act = (jobject)SDL_AndroidGetActivity();
+    int r = -1;
+    if (!env || !act) return -1;
+    jclass cls = (*env)->GetObjectClass(env, act);
+    jmethodID m = (*env)->GetStaticMethodID(env, cls, "httpGet", "(Ljava/lang/String;Ljava/lang/String;I)I");
+    if (m) {
+        jstring ju = (*env)->NewStringUTF(env, url), jo = (*env)->NewStringUTF(env, out);
+        r = (int)(*env)->CallStaticIntMethod(env, cls, m, ju, jo, (jint)timeout_s);
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); r = -1; }
+        (*env)->DeleteLocalRef(env, ju); (*env)->DeleteLocalRef(env, jo);
+    }
+    (*env)->DeleteLocalRef(env, cls); (*env)->DeleteLocalRef(env, act);
+    return r;
+}
+#endif
