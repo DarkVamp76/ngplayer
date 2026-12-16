@@ -164,9 +164,9 @@ int ma_random_id(void) {
 #else
     char dir[900], page[1000];
     if (net_cache_dir(dir, sizeof dir)) return 0;
-    {   /* the random draw of ngplayer.org (ma.php?random=1 answers with a plain ID; the Mod Archive key stays on the server). iOS uses it by default. */
+    {   /* the random draw of ngplayer.org (ma.php?random=1 answers with a plain ID; the Mod Archive key stays on the server). iOS and Android use it by default. */
         const char *u = getenv("NGPLAYER_MA_RANDOM_URL");
-#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(NG_NET_NATIVE)
+#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(NG_NET_NATIVE) || defined(__ANDROID__)
         if (!u || !*u) u = "https://ngplayer.org/player/ma.php?random=1";
 #endif
         if (u && *u) {
