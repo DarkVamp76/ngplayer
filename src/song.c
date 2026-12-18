@@ -227,6 +227,53 @@ static int name_is_sa(const char *path) {
     const char *ext = strrchr(bn, '.');
     return (ext && !strcasecmp(ext, ".sa")) || !strncasecmp(bn, "sa.", 3);
 }
+/* PowerPacker 2.0 ("PP20"): a crunched file of any kind (Amiga modules are often packed so). Layout: "PP20", 4 bytes with the offset bit counts, the crunched
+ * data, 3 bytes unpacked length and 1 byte of bits to skip at the end. The bits are read backwards from the end, the output is written backwards from its end.
+ * Returns the unpacked file (malloc) or NULL when it is not PP20 or damaged. */
+static uint8_t *pp20_unpack(const uint8_t *s, size_t n, size_t *outn) {
+    if (n < 16 || memcmp(s, "PP20", 4)) return NULL;
+    size_t dl = ((size_t)s[n - 4] << 16) | ((size_t)s[n - 3] << 8) | s[n - 2];
+    unsigned skip = s[n - 1];
+    if (dl < 4 || dl > (64u << 20) || skip > 31) return NULL;
+    const uint8_t *offl = s + 4, *base = s + 8, *bp = s + n - 4;
+    uint8_t *dst = (uint8_t *)malloc(dl);
+    if (!dst) return NULL;
+    uint8_t *out = dst + dl, *dend = out;
+    uint32_t bb = 0; int bl = 0, x = 0; size_t written = 0;
+#define PPB(nb, var) do { int c_ = (nb); while (bl < c_) { if (bp <= base) goto fail; bb |= (uint32_t)(*--bp) << bl; bl += 8; } \
+        (var) = 0; bl -= c_; while (c_--) { (var) = ((var) << 1) | (int)(bb & 1); bb >>= 1; } } while (0)
+    PPB((int)skip, x);
+    while (written < dl) {
+        PPB(1, x);
+        if (x == 0) {                                   /* literals, then a match */
+            int todo = 1;
+            do { PPB(2, x); todo += x; } while (x == 3);
+            if ((size_t)todo > dl - written) goto fail;
+            written += (size_t)todo;
+            while (todo--) { PPB(8, x); *--out = (uint8_t)x; }
+            if (written == dl) break;
+        }
+        int ob, off, tw;
+        PPB(2, x);
+        ob = offl[x] & 31; tw = x + 2;
+        if (x == 3) {
+            PPB(1, x);
+            if (x == 0) ob = 7;
+            PPB(ob, off);
+            do { PPB(3, x); tw += x; } while (x == 7);
+        } else PPB(ob, off);
+        if (out + off >= dend || (size_t)tw > dl - written) goto fail;
+        written += (size_t)tw;
+        while (tw--) { x = out[off]; *--out = (uint8_t)x; }
+    }
+#undef PPB
+    *outn = dl;
+    return dst;
+fail:
+    free(dst);
+    return NULL;
+}
+
 Song *song_open_sub(const char *path, int rate, int sub, char *err, size_t errcap) {
     static int inited;
     if (!inited) { ngp_it_tables_init(); inited = 1; }
@@ -240,6 +287,7 @@ Song *song_open_sub(const char *path, int rate, int sub, char *err, size_t errca
     fclose(f);
 
     { size_t um = umx_extract(b, (size_t)n); if (um) n = (long)um; }          /* Unreal package: play the module inside */
+    { size_t pn = 0; uint8_t *p = pp20_unpack(b, (size_t)n, &pn); if (p) { free(b); b = p; n = (long)pn; } }          /* PowerPacker: unpack, the module inside is found as usual */
     char gdm_trk[64] = "";
     {   /* The Player (2.2A .. 6.1A): packed ProTracker modules without a safe signature, so only files named like one (NAME.p61a or P61A.NAME) are tried */
         const char *bn = strrchr(path, '/'); bn = bn ? bn + 1 : path;
