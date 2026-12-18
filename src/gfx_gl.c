@@ -57,6 +57,7 @@ typedef long GLintptr;
 #define GL_TRIANGLES 4
 #define GL_ARRAY_BUFFER 0x8892
 #define GL_DYNAMIC_DRAW 0x88E8
+#define GL_STREAM_DRAW 0x88E0
 #define GL_VERTEX_SHADER 0x8B31
 #define GL_FRAGMENT_SHADER 0x8B30
 #define GL_COMPILE_STATUS 0x8B81
@@ -445,7 +446,9 @@ void gfx_set_ripples(const float *src, float t) {
 }
 void gfx_draw(const gfx_vtx *v, int n) {
     if (n <= 0) return;
-    glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)((size_t)n * sizeof(gfx_vtx)), v);
+    /* A fresh store of exactly this size per draw, not an update of the big buffer: when the GPU still reads the buffer, a mobile driver (Mali) copies all of it
+     * (9.6 MB, about 2 ms) for every glBufferSubData, so every draw call of a frame cost that much. */
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)n * sizeof(gfx_vtx)), v, GL_STREAM_DRAW);
     glDrawArrays(GL_TRIANGLES, 0, n);
 }
 
