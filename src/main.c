@@ -1008,14 +1008,16 @@ static void chan_scope(int c, float bx2, float mid2, float bw2, float sh2, float
     sc_add(vals, np, bx2, mid2, bw2, amp, peak > 0.004f ? 1.0f : 0.35f, c % 3, vis);
 }
 
-/* One voice tile: scope, live panning, number, mute (click = mute, Ctrl+click = solo) */
-static void chan_tile(int c, float bx0, float by0, float bwd, float bht) {
+/* One voice tile: scope, live panning, number, mute (click = mute, Ctrl+click = solo). Two phases: phase 0 draws the tile, the scope and the pan track, phase 1
+ * (after the one additive pass that draws the pan glows of all tiles) the knob, number, click and mute. A blend switch per tile costs a lot on a phone GPU. */
+static float tl_mx[64], tl_py[64]; static col tl_lc[64];      /* per voice, from phase 0 to phase 1 */
+static void chan_tile(int c, float bx0, float by0, float bwd, float bht, int phase) {
     unsigned long long mm = song_get_mute(), all = song_channels(g_song) >= 64 ? ~0ULL : ((1ULL << song_channels(g_song)) - 1);
-    rrect(bx0, by0, bwd, bht, 7, C(0.02f, 0.03f, 0.055f, 1));
-    float sh2 = bht - 24, mid2 = by0 + 5 + sh2 / 2;
-    chan_scope(c, bx0 + 6, mid2, bwd - 12, sh2, 1.0f, !((mm >> c) & 1));
-    /* Panning in Echtzeit, links -> rechts */
-    {
+    if (phase == 0) {
+        rrect(bx0, by0, bwd, bht, 7, C(0.02f, 0.03f, 0.055f, 1));
+        float sh2 = bht - 24, mid2 = by0 + 5 + sh2 / 2;
+        chan_scope(c, bx0 + 6, mid2, bwd - 12, sh2, 1.0f, !((mm >> c) & 1));
+        /* Panning in Echtzeit, links -> rechts */
         static float pan_disp[64];
         float pw = bwd - 12, px0 = bx0 + 6, py = by0 + bht - 13;
         float pt = (float)song_chan_pan(g_song, c);
@@ -1026,11 +1028,10 @@ static void chan_tile(int c, float bx0, float by0, float bwd, float bht) {
         rect(midx - 0.5f, py, 1, 10, alpha(FAINT, 0.7f));
         float fx0 = mxp < midx ? mxp : midx, fw = fabsf(mxp - midx);
         if (fw > 1) rrect(fx0, py + 3, fw, 4, 2, alpha(lc2, 0.55f));
-        set_additive(1);
-        blob(mxp, py + 5, 9, alpha(lc2, 0.30f));
-        set_additive(0);
-        rrect(mxp - 4, py + 1, 8, 8, 4, mix(lc2, C(1, 1, 1, 1), 0.35f));
+        tl_mx[c] = mxp; tl_py[c] = py; tl_lc[c] = lc2;
+        return;
     }
+    rrect(tl_mx[c] - 4, tl_py[c] + 1, 8, 8, 4, mix(tl_lc[c], C(1, 1, 1, 1), 0.35f));
     char nb[16]; snprintf(nb, sizeof nb, "%02d", c + 1);
     text(bx0 + 6, by0 + 2, 10, alpha(FAINT, 1.0f), nb);
     if (clicked(bx0, by0, bwd, bht)) {
@@ -1067,7 +1068,11 @@ static void draw_scopes(float x, float y, float w, float h) {
     int cols = bestc, rows = (nch + cols - 1) / cols;
     float gap = 6, tw = (aw - gap * (cols - 1)) / cols, th = (ah - gap * (rows - 1)) / rows;
     sc_begin();
-    for (int j = 0; j < nch; j++) chan_tile(show[j], ax + (j % cols) * (tw + gap), ay + (j / cols) * (th + gap), tw, th);
+    for (int j = 0; j < nch; j++) chan_tile(show[j], ax + (j % cols) * (tw + gap), ay + (j / cols) * (th + gap), tw, th, 0);
+    set_additive(1);                                                     /* the pan glows of all tiles in one additive pass */
+    for (int j = 0; j < nch; j++) blob(tl_mx[show[j]], tl_py[show[j]] + 5, 9, alpha(tl_lc[show[j]], 0.30f));
+    set_additive(0);
+    for (int j = 0; j < nch; j++) chan_tile(show[j], ax + (j % cols) * (tw + gap), ay + (j / cols) * (th + gap), tw, th, 1);
     sc_draw(1.0f);                                                       /* all scope lines in one instanced GPU pass */
 }
 
