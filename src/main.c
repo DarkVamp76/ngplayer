@@ -2376,6 +2376,21 @@ static int fav_fmt(const fav_t *fv) {
  * slows down, pulled past an end it springs back. A finger on a coasting list only stops it (no tap). Both lists (sidebar on the iPad, overlay on the phone). */
 static float ls_vel, ls_prev_my;                  /* rows per second; the finger in the last frame */
 static int ls_stopper;                            /* this touch came down on a moving list */
+static Uint32 ls_wheel_t; static float ls_dim = 8, ls_mx;     /* the last wheel / trackpad event; the visible rows and the last row the list may start at (from ls_physics) */
+static int ls_wheel_active(void) { return ls_wheel_t && SDL_GetTicks() - ls_wheel_t < 90; }
+/* A wheel or trackpad scroll in the touch layout (iPad with a trackpad): the list follows it, with resistance past an end (rubber band); when the fingers lift, the list
+ * coasts on with the speed of the last events and springs back (ls_physics). A coarse mouse wheel (long pauses between notches) just steps. d = rows. */
+static void ls_wheel(float d) {
+    Uint32 t = SDL_GetTicks(); float dt = ls_wheel_t ? (float)(t - ls_wheel_t) / 1000.0f : 1.0f;
+    float over = list_scroll < 0 ? -list_scroll : (list_scroll > ls_mx ? list_scroll - ls_mx : 0);
+    if (over > 0 && ((list_scroll < 0 && d < 0) || (list_scroll > ls_mx && d > 0))) d /= 1.0f + 8.0f * over / ls_dim;      /* pushing further out: it gets heavy */
+    list_scroll += d;
+    if (list_scroll < -0.5f * ls_dim) list_scroll = -0.5f * ls_dim;                    /* and never further than half the visible rows */
+    if (list_scroll > ls_mx + 0.5f * ls_dim) list_scroll = ls_mx + 0.5f * ls_dim;
+    ls_wheel_t = t;
+    if (dt < 0.2f) { float v = d / (dt > 0.004f ? dt : 0.004f); ls_vel = ls_vel * 0.5f + v * 0.5f; if (ls_vel > 80) ls_vel = 80; if (ls_vel < -80) ls_vel = -80; }
+    else ls_vel = 0;
+}
 static float ls_rubber(float d, float dim) { return (1.0f - 1.0f / (d * 0.55f / dim + 1.0f)) * dim; }
 static void ls_press(void) { ls_stopper = fabsf(ls_vel) > 1.5f; ls_vel = 0; ls_prev_my = my; }
 /* every frame: down = a finger is on the list, drag = it moves the list (raw = where the list would be without ends) */
@@ -2385,6 +2400,8 @@ static void ls_physics(int down, int drag, float raw, float rh, int vis_rows, in
     if (dts > 0.1f) dts = 0.1f;
     if (g_pltab != last_tab) { ls_vel = 0; last_tab = g_pltab; }
     float dim = vis_rows > 1 ? (float)vis_rows : 1.0f, mx2 = (float)maxscroll;
+    ls_dim = dim; ls_mx = mx2;
+    if (ls_wheel_active() && !down) { ls_prev_my = my; return; }               /* a trackpad scroll is going on: its events move the list */
     if (drag) {
         list_scroll = raw < 0 ? -ls_rubber(-raw, dim) : raw > mx2 ? mx2 + ls_rubber(raw - mx2, dim) : raw;
         if (dts > 0) { float v = (ls_prev_my - my) / rh / dts; ls_vel = ls_vel * 0.6f + v * 0.4f; }
@@ -3838,7 +3855,7 @@ static void draw_ui(double t) {
             if (cvis >= list_scroll + vis_rows) list_scroll = (float)(cvis - vis_rows + 1);
             list_follow = 0;
         } else if (list_follow) list_follow = 0;
-        if (!g_mobile || (!mouse_down && ls_vel == 0)) {                    /* (touch: the rubber band lets it past the ends for a moment) */
+        if (!g_mobile || (!mouse_down && ls_vel == 0 && !ls_wheel_active())) {                    /* (touch: the rubber band lets it past the ends for a moment) */
             if (list_scroll > maxscroll) list_scroll = (float)maxscroll;
             if (list_scroll < 0) list_scroll = 0;
         }
@@ -4129,7 +4146,7 @@ static void draw_playlist_overlay(float x, float y, float w, float h) {
         if (cvis >= list_scroll + vis_rows) list_scroll = (float)(cvis - vis_rows + 1);
         list_follow = 0;
     } else if (list_follow) list_follow = 0;
-    if (!pd && ls_vel == 0) {                                               /* (the rubber band lets it past the ends for a moment) */
+    if (!pd && ls_vel == 0 && !ls_wheel_active()) {                                               /* (the rubber band lets it past the ends for a moment) */
         if (list_scroll > maxscroll) list_scroll = (float)maxscroll;
         if (list_scroll < 0) list_scroll = 0;
     }
@@ -5673,6 +5690,11 @@ static void iter(void) {
 #endif
         SDL_Event e;
         click = 0; rclick = 0;
+        {   /* test hook: NGPLAYER_TEST_WHEEL=down|up: a trackpad scroll of 30 frames (from frame 20), then it logs the list position */
+            static int tw = -1, twf; if (tw < 0) { const char *tv = getenv("NGPLAYER_TEST_WHEEL"); tw = !tv ? 0 : (!strcmp(tv, "up") ? 2 : 1); }
+            if (tw) { twf++; if (twf >= 20 && twf < 50) { SDL_Event we; SDL_zero(we); we.type = SDL_MOUSEWHEEL; we.wheel.y = tw == 1 ? -1 : 1; we.wheel.preciseY = tw == 1 ? -0.8f : 0.8f; SDL_PushEvent(&we); }
+                if (twf >= 18 && twf < 220 && twf % 5 == 0) fprintf(stderr, "frame %d list_scroll %.2f vel %.2f max %.0f npl %d nvis %d mobile %d plopen %d\n", twf, list_scroll, ls_vel, ls_mx, npl, nvis, g_mobile, g_plopen); }
+        }
         while (SDL_PollEvent(&e)) {
             switch (e.type) {
             case SDL_QUIT: running = 0; break;
@@ -5698,7 +5720,15 @@ static void iter(void) {
                 break;
             case SDL_MOUSEBUTTONUP: if (e.button.button == SDL_BUTTON_LEFT) lp_on = 0; break;
             case SDL_MOUSEWHEEL:
-                if (mx < 16 + 288 + 16) list_scroll -= e.wheel.y * 3;
+                if (mx < 16 + 288 + 16) {
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+                    float wy = e.wheel.preciseY;
+#else
+                    float wy = (float)e.wheel.y;
+#endif
+                    if (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) wy = -wy;
+                    if (g_mobile) ls_wheel(-wy * 3); else list_scroll -= e.wheel.y * 3;
+                }
                 else if (e.wheel.x) pat_ch0 -= e.wheel.x;
                 else if (SDL_GetModState() & KMOD_SHIFT) pat_ch0 -= e.wheel.y;
                 break;
