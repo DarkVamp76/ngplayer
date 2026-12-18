@@ -1,6 +1,6 @@
 # ngPlayer for Android (first step)
 
-SDL2 + the same native player (OpenGL ES 3) in a Gradle project. Needs the Android SDK (platform 35, build-tools 35, NDK 28) and the SDL2 2.32 sources (not kept in git):
+SDL2 + the same native player (OpenGL ES 3) in a Gradle project. Needs the Android SDK (platform 36, build-tools 35, NDK 28) and the SDL2 2.32 sources (not kept in git):
 
 ```
 export ANDROID_HOME=$HOME/Android/Sdk SDL2_SRC=/path/to/SDL2-2.32.10
