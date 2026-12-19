@@ -6154,6 +6154,7 @@ int main(int argc, char **argv) {
 #endif
 #ifdef __ANDROID__
     SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0");         /* Android: the app goes on when it is not in front (the foreground service keeps it alive), the sound too */
+    SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE_PAUSEAUDIO, "0");   /* without this SDL still pauses the audio device when the activity pauses (home button, screen off): no sound in the background */
 #endif
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");          /* iOS: audio session "playback" (keeps playing with the screen locked, with the background mode "audio") */
