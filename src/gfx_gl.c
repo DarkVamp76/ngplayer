@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
+#include "xr.h"
 
 /* ================================================================== OpenGL loader */
 #ifdef __APPLE__
@@ -403,6 +404,7 @@ void gfx_frame_begin(int fw, int fh, int vx, int vy, int vw, int vh, float r, fl
     vp[0] = vx; vp[1] = vy; vp[2] = vw; vp[3] = vh;
 }
 void gfx_frame_end(SDL_Window *win) {
+    if (xr_active()) { int xw, xh; SDL_GL_GetDrawableSize(win, &xw, &xh); xr_present(xw, xh); }      /* VR mode: the picture of the window also goes to the headset */
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     glBindFramebuffer(GL_FRAMEBUFFER, fb0); glBindRenderbuffer(GL_RENDERBUFFER, cb0);      /* what SDL expects at the swap */
 #endif

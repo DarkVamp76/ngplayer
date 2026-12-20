@@ -13,6 +13,7 @@
 #include "midi.h"
 #include "tfmx.h"
 #include "net.h"
+#include "xr.h"
 #include "version.h"
 
 #include <SDL2/SDL.h>
@@ -6057,6 +6058,7 @@ static void iter(void) {
     }
 
 
+static int g_vr;
 int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--version")) { printf("ngPlayer %s\n", NGPLAYER_VERSION); return 0; }
 #ifdef __ANDROID__
@@ -6090,6 +6092,7 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--screenshot") && i + 1 < argc) shot = argv[++i];
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) shot_frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--rate") && i + 1 < argc) g_rate = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--vr")) g_vr = 1;                              /* VR mode on the Steam Frame (build with NG_XR) */
         else if (!strcmp(argv[i], "--new-instance")) { }                        /* handled above: do not look for a running player */
         else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             printf("usage: %s [--new-instance] [--rate N] [--screenshot out.bmp [--frames N]] [datei|ordner|ngplayer://ID ...]\n", argv[0]);
@@ -6212,6 +6215,12 @@ int main(int argc, char **argv) {
     vb = (vtx *)malloc(sizeof(vtx) * MAXV);
     if (gfx_init(win, MAXV)) return 1;
     vsync_ok = gfx_vsync();
+#ifdef NG_XR
+    if (g_vr) {      /* the window is the source of the picture: fixed 16:9, then an OpenXR session on its context */
+        int vw, vh; SDL_SetWindowResizable(win, SDL_FALSE); SDL_SetWindowSize(win, 1600, 900); SDL_PumpEvents(); gfx_drawable_size(win, &vw, &vh);
+        if (xr_init(vw, vh) == 0) { SDL_GL_SetSwapInterval(0); vsync_ok = 1; } else fprintf(stderr, "VR mode not available, normal window\n");
+    }
+#endif
     for (int i = 0; i < 256; i++) glyph_idx[i] = -1;
     for (int i = 0; i < FONT_GLYPH_COUNT; i++) if (font_glyphs[i].code < 256) glyph_idx[font_glyphs[i].code] = i;
     fonttex = gfx_tex_create(FONT_ATLAS_W, FONT_ATLAS_H, GFX_R8, font_atlas, GFX_MIPS);
