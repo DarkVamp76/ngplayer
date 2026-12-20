@@ -13,6 +13,7 @@
 #include "midi.h"
 #include "tfmx.h"
 #include "net.h"
+#include "xr.h"
 #include "version.h"
 
 #include <SDL2/SDL.h>
@@ -1579,13 +1580,19 @@ static void draw_voxel(float x, float y, float w, float h) {
     float hor = ay + ah * 0.20f, cx = ax + aw * 0.5f, fx = aw * 0.178f * Z0 / 12.0f, fy = ah * 0.72f;
     col fogc = mix(BG1, VC[1], 0.20f);
     rect_grad(ax, ay, aw, ah, mix(BG0, VC[0], 0.03f), mix(BG1, VC[1], 0.14f));       /* backdrop */
-    {   /* floor lines towards the vanishing point */
+    if (!xr_active()) {   /* floor lines towards the vanishing point */
         float zf = Z0 + NSEG * CW;
         for (int b = 0; b <= NBANDS; b += 8) {
             float wx = (b - NBANDS / 2) * CW;
             float xy[4] = { cx + wx / Z0 * fx, hor + CAMY / Z0 * fy, cx + wx / zf * fx, hor + CAMY / zf * fy };
             polyline(xy, 2, 0.5f, 3.0f, alpha(FAINT, 0.18f));
         }
+    }
+    if (xr_active()) {                                     /* VR: the cubes stand in the room in front of the panel (xr.c); here only the backdrop stays */
+        float cols3[15] = { VC[0].r, VC[0].g, VC[0].b, VC[1].r, VC[1].g, VC[1].b, VC[2].r, VC[2].g, VC[2].b, fogc.r, fogc.g, fogc.b, BG0.r, BG0.g, BG0.b };
+        xr_voxel(ax, ay, aw, ah, vx_lv, cols3);
+        view_switch(x, y, w);
+        return;
     }
     gfx_tex *vt = vx_render(aw, ah, fx, fy, 2.0f * (hor - ay) / ah - 1.0f, CAMY, Z0, NSEG, CUBE, SEAM, vx_lv, VC[0], VC[1], VC[2], fogc, BG0);
     tex_quad(vt, ax, ay, aw, ah, C(1, 1, 1, 1));
@@ -1744,12 +1751,16 @@ static void draw_overview(float x, float y, float w, float h) {
         float bx = cx + 22, bh = rh - 6;
         rrect(bx, cy + 2, barw, bh, 3, alpha(FAINT, 0.16f));
         float lw = barw * ch_lvl[c];
+        if (xr_active()) {                                     /* VR: the bar is a box growing out of the panel (xr.c) */
+            col l2 = ch_lvl[c] > 0.9f ? WARN : (ch_lvl[c] > 0.72f ? VC[2] : lc); float rgb[3] = { l2.r, l2.g, l2.b };
+            xr_bar(bx, cy + 2, barw, bh, ch_lvl[c], rgb, ch_pk[c]);
+        } else
         if (lw > 1.5f) {
             col l2 = ch_lvl[c] > 0.9f ? WARN : (ch_lvl[c] > 0.72f ? VC[2] : lc);
             rrect(bx, cy + 2, lw, bh, 3, alpha(l2, 0.85f));
             rect_grad(bx + 1, cy + 3, lw - 2, bh * 0.5f, alpha(C(1, 1, 1, 1), 0.28f), alpha(C(1, 1, 1, 1), 0.0f));
         }
-        if (ch_pk[c] > 0.03f) rect(bx + barw * ch_pk[c] - 1, cy + 2, 2, bh, alpha(mix(lc, C(1, 1, 1, 1), 0.5f), 0.9f));
+        if (ch_pk[c] > 0.03f && !xr_active()) rect(bx + barw * ch_pk[c] - 1, cy + 2, 2, bh, alpha(mix(lc, C(1, 1, 1, 1), 0.5f), 0.9f));
         /* Note */
         float nx = bx + barw + 10;
         float na = ch_noteage[c] < 0.25f ? 1.0f : 0.55f;
@@ -2191,7 +2202,12 @@ static void draw_chip_k(int k, float x, float y, float h, float beat) {
     if (k == 0) chip_dip(xx, yy + hh * 0.25f, hh * 0.5f, beat);            /* the chip is half as high as the slot: centred in it */
     else {
         float b = 1.0f + 0.30f * beat, qx = xx, qy = yy + hh * 0.57f - hh * 0.56f, qw = cw * sc, qh = hh * 1.12f;
-        if (chip_swing) tex_quad(c3_texture_swing(k - 1), qx, qy, qw, qh, C(b, b, b, 1));
+        if (xr_active()) {                                /* VR: the card is a real 3D model in front of the panel (xr.c): the same meshes, drawn per eye */
+            C3Gl *g = &c3gl[k - 1]; const C3Model *cm = &C3M[k - 1];
+            if (g->ready) xr_card(chip_swing ? 1 : 0, g->mesh[0], g->mesh[1], g->lcd ? g->lcd : g->tex, g->mesh[2], g->btex, qx + qw / 2, qy + qh / 2, qw,
+                                  chip_swing ? C3_SWING_AMP * sinf(c3_swing_t * 1.1f) : c3_ang, cm->tilt > 0 ? cm->tilt : 0.17f, cm->fit > 0 ? cm->fit : 0.95f);
+        }
+        else if (chip_swing) tex_quad(c3_texture_swing(k - 1), qx, qy, qw, qh, C(b, b, b, 1));
         else {                                            /* the header card: a larger picture around the same card, drawn later on top of everything (chip_top_flush) */
             c3_top.tex = c3_texture(k - 1); c3_top.b = b; c3_top.ox = GFX_OX; c3_top.oy = GFX_OY;
             c3_top.x = qx - qw * (C3_OVER - 1) / 2; c3_top.y = qy - qh * (C3_OVER - 1) / 2; c3_top.w = qw * C3_OVER; c3_top.h = qh * C3_OVER;
@@ -3004,6 +3020,7 @@ static void song_end_advance(void) {        /* song ended -> next entry (a new r
     if (g_rand) { if (npl > 1 || (npl == 1 && pl[cur].ma_id > 0)) next_user(1); return; }
     if (!last_of_group(cur)) next_prev(1);                                          /* no repeat: the list plays through and stops after its last song */
 }
+static float dice_big, dice_home_x, dice_home_y, dice_home_s;   /* dice_big: 0..1, how far the dice has flown out (see draw_dice_big); home = where the small one sits (VR flight) */
 static int dice_roll, dice_stop_req;         /* rolling / the module has arrived, stop as soon as the roll was long enough */
 static float dice_t, dice_since, dice_hop, dice_w[3], dice_Rm[3][3] = { {1, 0, 0}, {0, 1, 0}, {0, 0, 1} };   /* orientation + angular velocity */
 
@@ -3206,6 +3223,10 @@ static void dice_shadow(float cx, float cy, float sc, float hopw, const float Rm
 }
 static void dice_render(float cx, float cy, float s, int interactive) {
     dice_step();
+    if (interactive) {
+        if (xr_active() && dice_big > 0.03f) return;                  /* VR: it flies through the room, the small one is away */
+        dice_home_x = cx; dice_home_y = cy; dice_home_s = s;
+    }
     int hv = interactive ? hit(cx - s * 1.6f, cy - s * 1.8f, s * 3.2f, s * 3.6f) : 0;
     float sc0 = s * 1.32f * (hv && !dice_roll ? 1.14f : 1.0f);
     float hop = dice_roll ? fabsf(sinf(dice_since * 9.0f)) * s * 0.9f * dice_hop : 0;
@@ -3268,10 +3289,20 @@ static void draw_dice(float cx, float cy, float s) { dice_render(cx, cy, s, 1); 
 
 /* While a random module is being fetched the dice dances over the whole screen, big: it flies a loop that covers the screen, tumbling and
  * hopping, on a dimmed screen. It grows in when the roll starts and shrinks away when the module has arrived (it settles on a face). */
-static float dice_big;
 static void draw_dice_big(float W, float H) {
     float dt = (float)g_dt > 0.1f ? 0.1f : (float)g_dt;
     dice_big += ((dice_roll ? 1.0f : 0.0f) - dice_big) * (dt * 5 > 1 ? 1 : dt * 5);
+    if (xr_active()) {                                    /* VR: the dice flies through the room as a real 3D object (see xr.c) */
+        static int meshed;
+        if (!meshed) { if (!d20_ready) d20_init(); xr_dice_mesh(D20.v, D20.tri); meshed = 1; }
+        if (dice_big < 0.02f) { xr_dice(0, 0, 0, 0, 0, 0, dice_Rm, (const float[3]){ 0, 0, 0 }); return; }
+        dice_step();
+        float V[3][3], M[3][3], hopv = dice_roll ? fabsf(sinf(dice_since * 9.0f)) * dice_hop : 0;
+        dice_view(V); m3_mul(M, V, dice_Rm);
+        float acc[3] = { VC[0].r, VC[0].g, VC[0].b };
+        xr_dice(dice_big, dice_home_x / W, dice_home_y / H, dice_home_s * 1.32f / W, dice_t, hopv, M, acc);
+        return;
+    }
     if (dice_big < 0.02f) return;
     dice_step();
     float m = W < H ? W : H, s = 0.15f * m * dice_big, t = dice_t;
@@ -5903,6 +5934,7 @@ static void iter(void) {
 #endif
         int mxi, myi;
         Uint32 mb = SDL_GetMouseState(&mxi, &myi);
+        { int xpx, xpy, xpd; if (xr_pointer(ww, wh, &xpx, &xpy, &xpd)) { mxi = xpx; myi = xpy; mb = xpd ? SDL_BUTTON(SDL_BUTTON_LEFT) : 0; } }      /* VR: the controller ray */
         mouse_down = (mb & SDL_BUTTON(SDL_BUTTON_LEFT)) != 0;
         float k = ww ? (float)fdw / (float)ww / view_scale : 1;
         mx = ((float)mxi - (float)vpx / ((float)fdw / (ww ? ww : 1))) * k; my = ((float)myi - (float)(fdh - dh - vpy) / ((float)fdh / (wh ? wh : 1))) * k;
@@ -6014,6 +6046,7 @@ static void iter(void) {
         g_draw_t0 = SDL_GetPerformanceCounter();                       /* after the wait for the display: what follows is the time this program needs for the frame */
         gfx_set_params(view_w, view_h, view_scale);
         gfx_set_texture(fonttex);
+        xr_scene_begin(view_w, view_h);
         ma_poll();
         draw_ui((double)(now - t0) / freq);
         chip_top_flush();
@@ -6057,6 +6090,7 @@ static void iter(void) {
     }
 
 
+static int g_vr;
 int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--version")) { printf("ngPlayer %s\n", NGPLAYER_VERSION); return 0; }
 #ifdef __ANDROID__
@@ -6090,6 +6124,7 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--screenshot") && i + 1 < argc) shot = argv[++i];
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) shot_frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--rate") && i + 1 < argc) g_rate = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--vr")) g_vr = 1;                              /* VR mode on the Steam Frame (build with NG_XR) */
         else if (!strcmp(argv[i], "--new-instance")) { }                        /* handled above: do not look for a running player */
         else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             printf("usage: %s [--new-instance] [--rate N] [--screenshot out.bmp [--frames N]] [datei|ordner|ngplayer://ID ...]\n", argv[0]);
@@ -6212,6 +6247,12 @@ int main(int argc, char **argv) {
     vb = (vtx *)malloc(sizeof(vtx) * MAXV);
     if (gfx_init(win, MAXV)) return 1;
     vsync_ok = gfx_vsync();
+#ifdef NG_XR
+    if (g_vr) {      /* the window is the source of the picture: fixed 16:9, then an OpenXR session on its context */
+        int vw, vh; SDL_SetWindowResizable(win, SDL_FALSE); SDL_SetWindowSize(win, 1600, 900); SDL_PumpEvents(); gfx_drawable_size(win, &vw, &vh);
+        if (xr_init(vw, vh) == 0) { SDL_GL_SetSwapInterval(0); vsync_ok = 1; } else fprintf(stderr, "VR mode not available, normal window\n");
+    }
+#endif
     for (int i = 0; i < 256; i++) glyph_idx[i] = -1;
     for (int i = 0; i < FONT_GLYPH_COUNT; i++) if (font_glyphs[i].code < 256) glyph_idx[font_glyphs[i].code] = i;
     fonttex = gfx_tex_create(FONT_ATLAS_W, FONT_ATLAS_H, GFX_R8, font_atlas, GFX_MIPS);
