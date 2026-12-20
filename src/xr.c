@@ -672,7 +672,7 @@ static int xro_voxel(XrTime when, XrCompositionLayerQuad *q) {
     float ca = cosf(pan_yaw), sa = sinf(pan_yaw), Rg[3] = { ca, 0, -sa }, Up[3] = { 0, 1, 0 }, N[3] = { sa, 0, ca };
     const int NS = 10, KM = 20;
     float mpu = panel_w / sc_vw, Wm = vox_w * mpu * 0.92f, e = Wm / 64.0f;
-    float lx0 = ((vox_x + vox_w * 0.04f) / sc_vw - 0.5f) * panel_w, ly0 = (0.5f - (vox_y + vox_h) / sc_vh) * panel_h + 0.22f * vox_h * (panel_h / sc_vh), lz0 = 0.02f;     /* the front-left-bottom corner of the field is at depth NS*e */
+    float lx0 = ((vox_x + vox_w * 0.04f) / sc_vw - 0.5f) * panel_w, ly0 = (0.5f - (vox_y + vox_h) / sc_vh) * panel_h + 0.06f * vox_h * (panel_h / sc_vh), lz0 = 0.02f;     /* the front-left-bottom corner of the field is at depth NS*e */
     float org[3] = { pan_x + Rg[0] * lx0 + N[0] * lz0, panel_y + ly0, panel_z + Rg[2] * lx0 + N[2] * lz0 };
     float ax[3] = { Rg[0] * e, Rg[1] * e, Rg[2] * e }, ay[3] = { 0, e, 0 }, az[3] = { N[0] * e, N[1] * e, N[2] * e };
     float cl[3] = { Wm / 2, KM * e / 2, NS * e / 2 };
