@@ -11,10 +11,10 @@
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #endif
-#if defined(__EMSCRIPTEN__) || defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__) || defined(NG_LINUX_GLES) || (defined(__APPLE__) && TARGET_OS_IPHONE)
 #define NG_GLES 1                                  /* OpenGL ES 3: the browser (WebGL 2) and iOS; the desktop uses its own loader for GL 3.3 core */
 #endif
-#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__) || defined(NG_LINUX_GLES)   /* NG_LINUX_GLES: Linux with OpenGL ES 3 (ARM64 boards, VR headsets) */
 #include <GLES3/gl3.h>
 static int gl_load(void) { return 0; }
 #define GLSL_VERSION "#version 300 es\nprecision highp float;\nprecision highp int;\n"
