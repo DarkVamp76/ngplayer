@@ -1580,13 +1580,19 @@ static void draw_voxel(float x, float y, float w, float h) {
     float hor = ay + ah * 0.20f, cx = ax + aw * 0.5f, fx = aw * 0.178f * Z0 / 12.0f, fy = ah * 0.72f;
     col fogc = mix(BG1, VC[1], 0.20f);
     rect_grad(ax, ay, aw, ah, mix(BG0, VC[0], 0.03f), mix(BG1, VC[1], 0.14f));       /* backdrop */
-    {   /* floor lines towards the vanishing point */
+    if (!xr_active()) {   /* floor lines towards the vanishing point */
         float zf = Z0 + NSEG * CW;
         for (int b = 0; b <= NBANDS; b += 8) {
             float wx = (b - NBANDS / 2) * CW;
             float xy[4] = { cx + wx / Z0 * fx, hor + CAMY / Z0 * fy, cx + wx / zf * fx, hor + CAMY / zf * fy };
             polyline(xy, 2, 0.5f, 3.0f, alpha(FAINT, 0.18f));
         }
+    }
+    if (xr_active()) {                                     /* VR: the cubes stand in the room in front of the panel (xr.c); here only the backdrop stays */
+        float cols3[15] = { VC[0].r, VC[0].g, VC[0].b, VC[1].r, VC[1].g, VC[1].b, VC[2].r, VC[2].g, VC[2].b, fogc.r, fogc.g, fogc.b, BG0.r, BG0.g, BG0.b };
+        xr_voxel(ax, ay, aw, ah, vx_lv, cols3);
+        view_switch(x, y, w);
+        return;
     }
     gfx_tex *vt = vx_render(aw, ah, fx, fy, 2.0f * (hor - ay) / ah - 1.0f, CAMY, Z0, NSEG, CUBE, SEAM, vx_lv, VC[0], VC[1], VC[2], fogc, BG0);
     tex_quad(vt, ax, ay, aw, ah, C(1, 1, 1, 1));
@@ -1745,12 +1751,16 @@ static void draw_overview(float x, float y, float w, float h) {
         float bx = cx + 22, bh = rh - 6;
         rrect(bx, cy + 2, barw, bh, 3, alpha(FAINT, 0.16f));
         float lw = barw * ch_lvl[c];
+        if (xr_active()) {                                     /* VR: the bar is a box growing out of the panel (xr.c) */
+            col l2 = ch_lvl[c] > 0.9f ? WARN : (ch_lvl[c] > 0.72f ? VC[2] : lc); float rgb[3] = { l2.r, l2.g, l2.b };
+            xr_bar(bx, cy + 2, barw, bh, ch_lvl[c], rgb, ch_pk[c]);
+        } else
         if (lw > 1.5f) {
             col l2 = ch_lvl[c] > 0.9f ? WARN : (ch_lvl[c] > 0.72f ? VC[2] : lc);
             rrect(bx, cy + 2, lw, bh, 3, alpha(l2, 0.85f));
             rect_grad(bx + 1, cy + 3, lw - 2, bh * 0.5f, alpha(C(1, 1, 1, 1), 0.28f), alpha(C(1, 1, 1, 1), 0.0f));
         }
-        if (ch_pk[c] > 0.03f) rect(bx + barw * ch_pk[c] - 1, cy + 2, 2, bh, alpha(mix(lc, C(1, 1, 1, 1), 0.5f), 0.9f));
+        if (ch_pk[c] > 0.03f && !xr_active()) rect(bx + barw * ch_pk[c] - 1, cy + 2, 2, bh, alpha(mix(lc, C(1, 1, 1, 1), 0.5f), 0.9f));
         /* Note */
         float nx = bx + barw + 10;
         float na = ch_noteage[c] < 0.25f ? 1.0f : 0.55f;
@@ -6031,6 +6041,7 @@ static void iter(void) {
         g_draw_t0 = SDL_GetPerformanceCounter();                       /* after the wait for the display: what follows is the time this program needs for the frame */
         gfx_set_params(view_w, view_h, view_scale);
         gfx_set_texture(fonttex);
+        xr_scene_begin(view_w, view_h);
         ma_poll();
         draw_ui((double)(now - t0) / freq);
         chip_top_flush();

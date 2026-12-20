@@ -44,6 +44,21 @@ static double t_prev; static int ww_cache, wh_cache;
 static XrSwapchain dsw[2], lsw; static XrSwapchainImageOpenGLESKHR *dsi[2], *lsi; static int ofb_ok; static GLuint ofbo, odepth;
 static PFN_xrLocateViews xrLocateViewsF;
 static float d_k, d_u, d_v, d_home, d_t, d_hop, d_M[3][3], d_acc[3] = { 0.3f, 0.6f, 1 }; static float d_mesh[60 * 9]; static int d_mesh_ok;
+/* the channel bars: boxes growing out of the panel (list filled by main.c each frame) */
+#define BPX 1024
+#define MAXBAR 96
+typedef struct { float x, y, w, h, lvl, rgb[3], pk; } xbar_t;
+static xbar_t bars[MAXBAR]; static int nbars; static float sc_vw = 920, sc_vh = 520;
+static XrSwapchain bsw[2]; static XrSwapchainImageOpenGLESKHR *bsi[2]; static GLuint b_prog, b_vao, b_vbo, b_depth; static GLint bu_vp, bu_org, bu_rs, bu_rn, bu_L, bu_eye, bu_col;
+/* the voxel field: cubes standing on a floor that runs from the lower edge of the view out into the room */
+#define VPX 1536
+static int vox_on; static float vox_x, vox_y, vox_w, vox_h, vox_lv[64], vox_col[15];
+static XrSwapchain vsw[2]; static XrSwapchainImageOpenGLESKHR *vsi[2]; static GLuint v_prog, v_vao, v_vbo, v_depth; static GLint vu_vp, vu_org, vu_ax, vu_ay, vu_az, vu_lv, vu_L, vu_eye, vu_c0, vu_c1, vu_c2, vu_fog, vu_bg, vu_ns;
+void xr_scene_begin(float vw, float vh) { nbars = 0; vox_on = 0; sc_vw = vw; sc_vh = vh; }
+void xr_voxel(float x, float y, float w, float h, const float lv[64], const float cols[15]) { vox_on = 1; vox_x = x; vox_y = y; vox_w = w; vox_h = h; memcpy(vox_lv, lv, sizeof vox_lv); memcpy(vox_col, cols, sizeof vox_col); }
+void xr_bar(float x, float y, float w, float h, float lvl, const float rgb[3], float pk) {
+    if (nbars >= MAXBAR) return; xbar_t *b = &bars[nbars++]; b->x = x; b->y = y; b->w = w; b->h = h; b->lvl = lvl; memcpy(b->rgb, rgb, sizeof b->rgb); b->pk = pk;
+}
 static GLuint o_prog, o_vao, o_vbo, l_prog, l_vao, l_vbo; static GLint ou_vp, ou_r, ou_pos, ou_rad, ou_eye, ou_L, ou_acc, ou_edge, lu_acc, lu_lp, lu_gain, lu_half;
 void xr_dice(float k, float u, float v, float home_r, float t, float hop, const float M[3][3], const float acc[3]) {
     d_k = k; d_u = u; d_v = v; d_home = home_r; d_t = t; d_hop = hop; memcpy(d_M, M, sizeof d_M); memcpy(d_acc, acc, sizeof d_acc);
@@ -308,6 +323,24 @@ static const char *LP_FS = "#version 300 es\nprecision highp float; in vec2 vl; 
  "void main(){ vec2 q = vl - lp.xy; float d = lp.z; float sg = 0.10 + 0.28 * d; float e = exp(-dot(q, q) / (2.0 * sg * sg));\n"       /* a small round patch: wider with distance, fainter with distance */
  "  float al = clamp(0.40 * e / (1.0 + 2.0 * d * d) * gain, 0.0, 0.6); vec3 c = mix(acc, vec3(1.0), 0.35); o = vec4(pow(c, vec3(2.2)) * al, al); }\n";
 
+static const char *B_VS = "#version 300 es\nlayout(location=0) in vec3 p; layout(location=1) in vec3 n; uniform mat4 vp; uniform vec3 org; uniform mat3 RS; uniform mat3 RN; out vec3 wn, wp;\n"
+ "void main(){ wn = RN * n; wp = org + RS * p; gl_Position = vp * vec4(wp, 1.0); }\n";
+static const char *B_FS = "#version 300 es\nprecision highp float; in vec3 wn, wp; out vec4 o; uniform vec3 L, eye, col;\n"
+ "void main(){ vec3 N = normalize(wn); float dl = max(dot(N, L), 0.0); vec3 V = normalize(eye - wp); vec3 H = normalize(L + V); float spec = pow(max(dot(N, H), 0.0), 30.0);\n"
+ "  vec3 c = col * (0.42 + 0.62 * dl) + vec3(spec * 0.35); o = vec4(pow(min(c, vec3(1.0)), vec3(2.2)), 1.0); }\n";
+static const char *V_VS = "#version 300 es\nlayout(location=0) in vec3 p; layout(location=1) in vec3 n; uniform mat4 vp; uniform vec3 org, ax, ay, az; uniform float lv[64]; uniform int ns; uniform vec3 c0, c1, c2, fogc, bg0;\n"
+ "out vec3 wn, wp, vcol;\n"
+ "void main(){ int id = gl_InstanceID; int k = id % 20; int b = (id / 20) % 64; int r = id / (20 * 64);\n"
+ "  int cnt = int(lv[b] * 20.0 + 0.5); if (k >= cnt) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vcol = vec3(0.0); wn = vec3(0.0); wp = vec3(0.0); return; }\n"
+ "  float lx = float(b) + 0.08 + p.x * 0.84, ly = float(k) + 0.05 + p.y * 0.90, lz = float(ns - 1 - r) + p.z * 0.84;\n"
+ "  wp = org + ax * lx + ay * ly + az * lz; wn = n.x * ax + n.y * ay + n.z * az; gl_Position = vp * vec4(wp, 1.0);\n"
+ "  float u = float(b) / 63.0; vec3 lo = u < 0.5 ? mix(c0, c1, u * 2.0) : mix(c1, c2, (u - 0.5) * 2.0);\n"
+ "  float fg = float(r) / float(ns); fg = fg * fg * 0.75; vec3 col;\n"
+ "  if (n.y > 0.5) col = mix(lo, vec3(1.0), 0.35); else if (n.z > 0.5) col = mix(lo, vec3(1.0), 0.10); else col = mix(lo, bg0, 0.45);\n"
+ "  vcol = mix(col, fogc, fg); }\n";
+static const char *V_FS = "#version 300 es\nprecision highp float; in vec3 wn, wp, vcol; out vec4 o; uniform vec3 L, eye;\n"
+ "void main(){ vec3 N = normalize(wn); float dl = max(dot(N, L), 0.0); vec3 V = normalize(eye - wp); vec3 H = normalize(L + V); float spec = pow(max(dot(N, H), 0.0), 34.0);\n"
+ "  vec3 c = vcol * (0.50 + 0.55 * dl) + vec3(spec * 0.30); o = vec4(pow(min(c, vec3(1.0)), vec3(2.2)), 1.0); }\n";
 static GLuint mkprog(const char *vs, const char *fs) {
     GLuint p = glCreateProgram(), sh[2]; const char *src[2] = { vs, fs };
     for (int i = 0; i < 2; i++) { sh[i] = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER); glShaderSource(sh[i], 1, &src[i], NULL); glCompileShader(sh[i]);
@@ -340,6 +373,19 @@ static int xro_init(XrSystemId sys, int64_t fmt, XrSwapchainCreateInfo sc) {
     ou_eye = glGetUniformLocation(o_prog, "eye"); ou_L = glGetUniformLocation(o_prog, "L"); ou_acc = glGetUniformLocation(o_prog, "acc"); ou_edge = glGetUniformLocation(o_prog, "edge");
     lu_acc = glGetUniformLocation(l_prog, "acc"); lu_lp = glGetUniformLocation(l_prog, "lp"); lu_gain = glGetUniformLocation(l_prog, "gain"); lu_half = glGetUniformLocation(l_prog, "half_");
     glGenVertexArrays(1, &o_vao); glGenBuffers(1, &o_vbo); glGenVertexArrays(1, &l_vao); glGenBuffers(1, &l_vbo);
+    if (mkswap(sc, VPX, VPX, &vsw[0], &vsi[0]) || mkswap(sc, VPX, VPX, &vsw[1], &vsi[1])) return -1;
+    glGenRenderbuffers(1, &v_depth); glBindRenderbuffer(GL_RENDERBUFFER, v_depth); glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, VPX, VPX); glBindRenderbuffer(GL_RENDERBUFFER, 0);
+    v_prog = mkprog(V_VS, V_FS); if (!v_prog) return -1;
+    vu_vp = glGetUniformLocation(v_prog, "vp"); vu_org = glGetUniformLocation(v_prog, "org"); vu_ax = glGetUniformLocation(v_prog, "ax"); vu_ay = glGetUniformLocation(v_prog, "ay"); vu_az = glGetUniformLocation(v_prog, "az");
+    vu_lv = glGetUniformLocation(v_prog, "lv"); vu_L = glGetUniformLocation(v_prog, "L"); vu_eye = glGetUniformLocation(v_prog, "eye"); vu_ns = glGetUniformLocation(v_prog, "ns");
+    vu_c0 = glGetUniformLocation(v_prog, "c0"); vu_c1 = glGetUniformLocation(v_prog, "c1"); vu_c2 = glGetUniformLocation(v_prog, "c2"); vu_fog = glGetUniformLocation(v_prog, "fogc"); vu_bg = glGetUniformLocation(v_prog, "bg0");
+    glGenVertexArrays(1, &v_vao); glGenBuffers(1, &v_vbo);
+    if (mkswap(sc, BPX, BPX, &bsw[0], &bsi[0]) || mkswap(sc, BPX, BPX, &bsw[1], &bsi[1])) return -1;
+    glGenRenderbuffers(1, &b_depth); glBindRenderbuffer(GL_RENDERBUFFER, b_depth); glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, BPX, BPX); glBindRenderbuffer(GL_RENDERBUFFER, 0);
+    b_prog = mkprog(B_VS, B_FS); if (!b_prog) return -1;
+    bu_vp = glGetUniformLocation(b_prog, "vp"); bu_org = glGetUniformLocation(b_prog, "org"); bu_rs = glGetUniformLocation(b_prog, "RS"); bu_rn = glGetUniformLocation(b_prog, "RN");
+    bu_L = glGetUniformLocation(b_prog, "L"); bu_eye = glGetUniformLocation(b_prog, "eye"); bu_col = glGetUniformLocation(b_prog, "col");
+    glGenVertexArrays(1, &b_vao); glGenBuffers(1, &b_vbo);
     ofb_ok = 1; fprintf(stderr, "xr: 3D dice ready (%d px per eye)\n", DPX);
     return 0;
 }
@@ -450,6 +496,163 @@ static int xro_draw(XrTime when, XrCompositionLayerQuad *q) {
     return ok;
 }
 
+
+/* the channel bars: one quad per eye around all bars, drawn from that eye (like the die); returns 1 when both are ready */
+static int xro_bars(XrTime when, XrCompositionLayerQuad *q) {
+    XrViewLocateInfo li = { XR_TYPE_VIEW_LOCATE_INFO }; li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO; li.displayTime = when; li.space = space;
+    XrViewState vs = { XR_TYPE_VIEW_STATE }; XrView vw[2] = { { XR_TYPE_VIEW }, { XR_TYPE_VIEW } }; uint32_t nv = 0;
+    if (XR_FAILED(xrLocateViewsF(ses, &li, &vs, 2, &nv, vw)) || nv != 2) return 0;
+    float ca = cosf(pan_yaw), sa = sinf(pan_yaw), Rg[3] = { ca, 0, -sa }, Up[3] = { 0, 1, 0 }, N[3] = { sa, 0, ca };
+    float mpu = panel_w / sc_vw, mpv = panel_h / sc_vh, maxd = 0.07f;
+    float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+    for (int i = 0; i < nbars; i++) {
+        float lx0 = (bars[i].x / sc_vw - 0.5f) * panel_w, lx1 = lx0 + bars[i].w * mpu, ly1 = (0.5f - bars[i].y / sc_vh) * panel_h, ly0 = ly1 - bars[i].h * mpv;
+        if (lx0 < x0) x0 = lx0; if (lx1 > x1) x1 = lx1; if (ly0 < y0) y0 = ly0; if (ly1 > y1) y1 = ly1;
+    }
+    float cl[3] = { (x0 + x1) / 2, (y0 + y1) / 2, maxd / 2 };
+    float C[3] = { pan_x + Rg[0] * cl[0] + N[0] * cl[2], panel_y + cl[1], panel_z + Rg[2] * cl[0] + N[2] * cl[2] };
+    float rad = 0.5f * sqrtf((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) + maxd * maxd) * 1.04f;
+    float Lp[3] = { -0.40f, 0.70f, 0.59f }, L[3] = { Lp[0] * ca + Lp[2] * sa, Lp[1], -Lp[0] * sa + Lp[2] * ca };
+    float RN[9] = { Rg[0], Rg[1], Rg[2], Up[0], Up[1], Up[2], N[0], N[1], N[2] };      /* columns: panel right, up, normal */
+    enum { SEGS = 24, NV = SEGS * 12 };
+    static float cube[NV * 6]; static int cube_ok;       /* a rod along +x: x 0..1, round cross-section (y, z) of radius 1, flat end caps */
+    if (!cube_ok) {
+        int n = 0;
+        for (int i = 0; i < SEGS; i++) {
+            float a0 = 6.2831853f * i / SEGS, a1 = 6.2831853f * (i + 1) / SEGS, c0 = cosf(a0), s0 = sinf(a0), c1 = cosf(a1), s1 = sinf(a1);
+            float sv[6][5] = { { 0, c0, s0, c0, s0 }, { 1, c0, s0, c0, s0 }, { 1, c1, s1, c1, s1 }, { 0, c0, s0, c0, s0 }, { 1, c1, s1, c1, s1 }, { 0, c1, s1, c1, s1 } };
+            for (int k = 0; k < 6; k++) { float *o = cube + n * 6; o[0] = sv[k][0]; o[1] = sv[k][1]; o[2] = sv[k][2]; o[3] = 0; o[4] = sv[k][3]; o[5] = sv[k][4]; n++; }
+            for (int cap = 0; cap < 2; cap++) {
+                float x = (float)cap, nx = cap ? 1.0f : -1.0f; float cv[3][5] = { { x, 0, 0 }, { x, c0, s0 }, { x, c1, s1 } };
+                if (cap) { float t0 = cv[1][1], t1 = cv[1][2]; cv[1][1] = cv[2][1]; cv[1][2] = cv[2][2]; cv[2][1] = t0; cv[2][2] = t1; }
+                for (int k = 0; k < 3; k++) { float *o = cube + n * 6; o[0] = cv[k][0]; o[1] = cv[k][1]; o[2] = cv[k][2]; o[3] = nx; o[4] = 0; o[5] = 0; n++; }
+            }
+        }
+        cube_ok = 1;
+    }
+    GLint sv_fb, sv_prog, sv_vao, sv_vp[4], sv_buf; GLboolean sv_blend = glIsEnabled(GL_BLEND), sv_dt = glIsEnabled(GL_DEPTH_TEST), sv_cull = glIsEnabled(GL_CULL_FACE), sv_sc = glIsEnabled(GL_SCISSOR_TEST), sv_dm;
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &sv_dm);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &sv_fb); glGetIntegerv(GL_CURRENT_PROGRAM, &sv_prog); glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &sv_vao); glGetIntegerv(GL_VIEWPORT, sv_vp); glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &sv_buf);
+    XrSwapchainImageWaitInfo wi = { XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO }; wi.timeout = XR_INFINITE_DURATION; int ok = 1; uint32_t ix;
+    glBindFramebuffer(GL_FRAMEBUFFER, ofbo); glDisable(GL_SCISSOR_TEST); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
+    for (int e = 0; e < 2 && ok; e++) {
+        const XrVector3f *ep = &vw[e].pose.position; float f[3] = { C[0] - ep->x, C[1] - ep->y, C[2] - ep->z }, dist = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+        if (dist < 0.3f) { ok = 0; break; }
+        v3norm(f); float up0[3] = { 0, 1, 0 }, r[3], u[3], b[3] = { -f[0], -f[1], -f[2] };
+        v3cross(r, f, up0); if (r[0] * r[0] + r[1] * r[1] + r[2] * r[2] < 1e-6f) { r[0] = 1; r[1] = 0; r[2] = 0; } v3norm(r); v3cross(u, r, f);
+        float sqd = dist * dist - rad * rad; if (sqd < 0.04f) { ok = 0; break; }
+        float hf = rad / sqrtf(sqd), S = 2 * dist * hf, nr = 0.05f, fr = 30.0f;      /* the frustum that holds the whole sphere also seen at an angle (parts nearer to the eye are not cut) */
+        if (hf > 1.6f) { ok = 0; break; }
+        float V[16] = { r[0], u[0], b[0], 0, r[1], u[1], b[1], 0, r[2], u[2], b[2], 0, 0, 0, 0, 1 };
+        V[12] = -(r[0] * ep->x + r[1] * ep->y + r[2] * ep->z); V[13] = -(u[0] * ep->x + u[1] * ep->y + u[2] * ep->z); V[14] = -(b[0] * ep->x + b[1] * ep->y + b[2] * ep->z);
+        float P[16] = { 0 }; P[0] = 1 / hf; P[5] = 1 / hf; P[10] = -(fr + nr) / (fr - nr); P[11] = -1; P[14] = -2 * fr * nr / (fr - nr);
+        float vp[16]; mmul4(vp, P, V);
+        if (XR_FAILED(xrAcquireF(bsw[e], NULL, &ix))) { ok = 0; break; }
+        xrWaitF(bsw[e], &wi);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, bsi[e][ix].image, 0); glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, b_depth);
+        glViewport(0, 0, BPX, BPX); glDepthMask(GL_TRUE); glClearColor(0, 0, 0, 0); glClearDepthf(1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);
+        glUseProgram(b_prog); glBindVertexArray(b_vao); glBindBuffer(GL_ARRAY_BUFFER, b_vbo); glBufferData(GL_ARRAY_BUFFER, sizeof cube, cube, GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)0);
+        glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)(3 * sizeof(float)));
+        glUniformMatrix4fv(bu_vp, 1, GL_FALSE, vp); glUniformMatrix3fv(bu_rn, 1, GL_FALSE, RN); glUniform3fv(bu_L, 1, L); glUniform3f(bu_eye, ep->x, ep->y, ep->z);
+        for (int i = 0; i < nbars; i++) {
+            const xbar_t *bb = &bars[i]; float len = bb->w * bb->lvl * mpu;
+            float lx = (bb->x / sc_vw - 0.5f) * panel_w, ly = (0.5f - (bb->y + bb->h) / sc_vh) * panel_h, hh = bb->h * mpv;
+            for (int pass = 0; pass < 2; pass++) {
+                float sx, ox = lx, lv = bb->lvl, cr = bb->rgb[0], cg = bb->rgb[1], cb = bb->rgb[2];
+                if (pass == 0) { if (len < 0.003f) continue; sx = len; }
+                else { if (bb->pk < 0.03f) continue; sx = 2.5f * mpu; ox = lx + bb->w * bb->pk * mpu - sx / 2; lv = bb->pk; cr = cr * 0.5f + 0.5f; cg = cg * 0.5f + 0.5f; cb = cb * 0.5f + 0.5f; }
+                float rr = hh * 0.5f * 1.1f, zc = 0.002f + rr + 0.045f * lv;          /* the rod floats forward with its level */
+                float RS[9] = { Rg[0] * sx, Rg[1] * sx, Rg[2] * sx, Up[0] * rr, Up[1] * rr, Up[2] * rr, N[0] * rr, N[1] * rr, N[2] * rr };
+                float org[3] = { pan_x + Rg[0] * ox + N[0] * zc, panel_y + ly + hh * 0.5f + N[1] * zc, panel_z + Rg[2] * ox + N[2] * zc };
+                glUniformMatrix3fv(bu_rs, 1, GL_FALSE, RS); glUniform3fv(bu_org, 1, org); glUniform3f(bu_col, cr, cg, cb);
+                glDrawArrays(GL_TRIANGLES, 0, NV);
+            }
+        }
+        glDisableVertexAttribArray(0); glDisableVertexAttribArray(1);
+        glFlush(); xrReleaseF(bsw[e], NULL);
+        XrCompositionLayerQuad *Q = &q[e]; *Q = (XrCompositionLayerQuad){ XR_TYPE_COMPOSITION_LAYER_QUAD };
+        Q->layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT; Q->space = space; Q->eyeVisibility = e ? XR_EYE_VISIBILITY_RIGHT : XR_EYE_VISIBILITY_LEFT;
+        Q->subImage.swapchain = bsw[e]; Q->subImage.imageRect.extent.width = BPX; Q->subImage.imageRect.extent.height = BPX;
+        Q->pose.orientation = mat_to_quat(r, u, b); Q->pose.position.x = C[0]; Q->pose.position.y = C[1]; Q->pose.position.z = C[2]; Q->size.width = S; Q->size.height = S;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, sv_fb); glUseProgram(sv_prog); glBindVertexArray(sv_vao); glBindBuffer(GL_ARRAY_BUFFER, sv_buf); glViewport(sv_vp[0], sv_vp[1], sv_vp[2], sv_vp[3]);
+    if (sv_blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+    if (sv_dt) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+    if (sv_cull) glEnable(GL_CULL_FACE); if (sv_sc) glEnable(GL_SCISSOR_TEST); glDepthMask(sv_dm);
+    return ok;
+}
+
+
+/* the voxel field: instanced cubes (the player's own colour logic), one quad per eye around the field */
+static int xro_voxel(XrTime when, XrCompositionLayerQuad *q) {
+    XrViewLocateInfo li = { XR_TYPE_VIEW_LOCATE_INFO }; li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO; li.displayTime = when; li.space = space;
+    XrViewState vs = { XR_TYPE_VIEW_STATE }; XrView vw[2] = { { XR_TYPE_VIEW }, { XR_TYPE_VIEW } }; uint32_t nv = 0;
+    if (XR_FAILED(xrLocateViewsF(ses, &li, &vs, 2, &nv, vw)) || nv != 2) return 0;
+    float ca = cosf(pan_yaw), sa = sinf(pan_yaw), Rg[3] = { ca, 0, -sa }, Up[3] = { 0, 1, 0 }, N[3] = { sa, 0, ca };
+    const int NS = 10, KM = 20;
+    float mpu = panel_w / sc_vw, Wm = vox_w * mpu * 0.92f, e = Wm / 64.0f;
+    float lx0 = ((vox_x + vox_w * 0.04f) / sc_vw - 0.5f) * panel_w, ly0 = (0.5f - (vox_y + vox_h) / sc_vh) * panel_h + 0.22f * vox_h * (panel_h / sc_vh), lz0 = 0.02f;     /* the front-left-bottom corner of the field is at depth NS*e */
+    float org[3] = { pan_x + Rg[0] * lx0 + N[0] * lz0, panel_y + ly0, panel_z + Rg[2] * lx0 + N[2] * lz0 };
+    float ax[3] = { Rg[0] * e, Rg[1] * e, Rg[2] * e }, ay[3] = { 0, e, 0 }, az[3] = { N[0] * e, N[1] * e, N[2] * e };
+    float cl[3] = { Wm / 2, KM * e / 2, NS * e / 2 };
+    float C[3] = { org[0] + Rg[0] * cl[0] + N[0] * cl[2], org[1] + cl[1], org[2] + Rg[2] * cl[0] + N[2] * cl[2] };
+    float rad = 0.5f * sqrtf(Wm * Wm + (KM * e) * (KM * e) + (NS * e) * (NS * e)) * 1.04f;
+    float Lp[3] = { -0.40f, 0.70f, 0.59f }, L[3] = { Lp[0] * ca + Lp[2] * sa, Lp[1], -Lp[0] * sa + Lp[2] * ca };
+    static float cube[36 * 6]; static int cube_ok;
+    if (!cube_ok) {
+        static const float fn[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } }; int n = 0;
+        for (int f = 0; f < 6; f++) {
+            const float *nn = fn[f]; int a0 = nn[0] != 0 ? 0 : (nn[1] != 0 ? 1 : 2), a1 = (a0 + 1) % 3, a2 = (a0 + 2) % 3; float sg = nn[a0];
+            float cc[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } }; int ix[6] = { 0, 1, 2, 0, 2, 3 };
+            for (int i = 0; i < 6; i++) { float *o = cube + n * 6; o[a0] = sg > 0 ? 1.0f : 0.0f; o[a1] = cc[ix[i]][0]; o[a2] = cc[ix[i]][1]; o[3] = nn[0]; o[4] = nn[1]; o[5] = nn[2]; n++; }
+        }
+        cube_ok = 1;
+    }
+    GLint sv_fb, sv_prog, sv_vao, sv_vp[4], sv_buf; GLboolean sv_blend = glIsEnabled(GL_BLEND), sv_dt = glIsEnabled(GL_DEPTH_TEST), sv_cull = glIsEnabled(GL_CULL_FACE), sv_sc = glIsEnabled(GL_SCISSOR_TEST), sv_dm;
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &sv_dm);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &sv_fb); glGetIntegerv(GL_CURRENT_PROGRAM, &sv_prog); glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &sv_vao); glGetIntegerv(GL_VIEWPORT, sv_vp); glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &sv_buf);
+    XrSwapchainImageWaitInfo wi = { XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO }; wi.timeout = XR_INFINITE_DURATION; int ok = 1; uint32_t ix;
+    glBindFramebuffer(GL_FRAMEBUFFER, ofbo); glDisable(GL_SCISSOR_TEST); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
+    for (int ey = 0; ey < 2 && ok; ey++) {
+        const XrVector3f *ep = &vw[ey].pose.position; float f[3] = { C[0] - ep->x, C[1] - ep->y, C[2] - ep->z }, dist = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+        if (dist < 0.3f) { ok = 0; break; }
+        v3norm(f); float up0[3] = { 0, 1, 0 }, r[3], u[3], b[3] = { -f[0], -f[1], -f[2] };
+        v3cross(r, f, up0); if (r[0] * r[0] + r[1] * r[1] + r[2] * r[2] < 1e-6f) { r[0] = 1; r[1] = 0; r[2] = 0; } v3norm(r); v3cross(u, r, f);
+        float sqd = dist * dist - rad * rad; if (sqd < 0.04f) { ok = 0; break; }
+        float hf = rad / sqrtf(sqd), S = 2 * dist * hf, nr = 0.05f, fr = 30.0f;      /* the frustum that holds the whole sphere also seen at an angle (parts nearer to the eye are not cut) */
+        if (hf > 1.6f) { ok = 0; break; }
+        float V[16] = { r[0], u[0], b[0], 0, r[1], u[1], b[1], 0, r[2], u[2], b[2], 0, 0, 0, 0, 1 };
+        V[12] = -(r[0] * ep->x + r[1] * ep->y + r[2] * ep->z); V[13] = -(u[0] * ep->x + u[1] * ep->y + u[2] * ep->z); V[14] = -(b[0] * ep->x + b[1] * ep->y + b[2] * ep->z);
+        float P[16] = { 0 }; P[0] = 1 / hf; P[5] = 1 / hf; P[10] = -(fr + nr) / (fr - nr); P[11] = -1; P[14] = -2 * fr * nr / (fr - nr);
+        float vp[16]; mmul4(vp, P, V);
+        if (XR_FAILED(xrAcquireF(vsw[ey], NULL, &ix))) { ok = 0; break; }
+        xrWaitF(vsw[ey], &wi);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, vsi[ey][ix].image, 0); glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, v_depth);
+        glViewport(0, 0, VPX, VPX); glDepthMask(GL_TRUE); glClearColor(0, 0, 0, 0); glClearDepthf(1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS);
+        glUseProgram(v_prog); glBindVertexArray(v_vao); glBindBuffer(GL_ARRAY_BUFFER, v_vbo); glBufferData(GL_ARRAY_BUFFER, sizeof cube, cube, GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)0);
+        glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)(3 * sizeof(float)));
+        glUniformMatrix4fv(vu_vp, 1, GL_FALSE, vp); glUniform3fv(vu_org, 1, org); glUniform3fv(vu_ax, 1, ax); glUniform3fv(vu_ay, 1, ay); glUniform3fv(vu_az, 1, az);
+        glUniform1fv(vu_lv, 64, vox_lv); glUniform1i(vu_ns, NS); glUniform3fv(vu_L, 1, L); glUniform3f(vu_eye, ep->x, ep->y, ep->z);
+        glUniform3fv(vu_c0, 1, vox_col); glUniform3fv(vu_c1, 1, vox_col + 3); glUniform3fv(vu_c2, 1, vox_col + 6); glUniform3fv(vu_fog, 1, vox_col + 9); glUniform3fv(vu_bg, 1, vox_col + 12);
+        glDrawArraysInstanced(GL_TRIANGLES, 0, 36, NS * 64 * 20);
+        glDisableVertexAttribArray(0); glDisableVertexAttribArray(1);
+        glFlush(); xrReleaseF(vsw[ey], NULL);
+        XrCompositionLayerQuad *Q = &q[ey]; *Q = (XrCompositionLayerQuad){ XR_TYPE_COMPOSITION_LAYER_QUAD };
+        Q->layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT; Q->space = space; Q->eyeVisibility = ey ? XR_EYE_VISIBILITY_RIGHT : XR_EYE_VISIBILITY_LEFT;
+        Q->subImage.swapchain = vsw[ey]; Q->subImage.imageRect.extent.width = VPX; Q->subImage.imageRect.extent.height = VPX;
+        Q->pose.orientation = mat_to_quat(r, u, b); Q->pose.position.x = C[0]; Q->pose.position.y = C[1]; Q->pose.position.z = C[2]; Q->size.width = S; Q->size.height = S;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, sv_fb); glUseProgram(sv_prog); glBindVertexArray(sv_vao); glBindBuffer(GL_ARRAY_BUFFER, sv_buf); glViewport(sv_vp[0], sv_vp[1], sv_vp[2], sv_vp[3]);
+    if (sv_blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+    if (sv_dt) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+    if (sv_cull) glEnable(GL_CULL_FACE); if (sv_sc) glEnable(GL_SCISSOR_TEST); glDepthMask(sv_dm);
+    return ok;
+}
+
 /* called once per frame before the swap: the window's picture goes to the headset */
 void xr_present(int fbw, int fbh) {
     XrEventDataBuffer ev = { XR_TYPE_EVENT_DATA_BUFFER };
@@ -477,7 +680,7 @@ void xr_present(int fbw, int fbh) {
     { double tn2 = (double)SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency(); double dt = t_prev > 0 ? tn2 - t_prev : 0.014; t_prev = tn2; if (dt > 0.1) dt = 0.1;
       if (state >= XR_SESSION_STATE_FOCUSED) controllers(fs.predictedDisplayTime, dt); }
     XrCompositionLayerQuad ql = { XR_TYPE_COMPOSITION_LAYER_QUAD };
-    const XrCompositionLayerBaseHeader *layers[4]; uint32_t nl = 0;
+    const XrCompositionLayerBaseHeader *layers[12]; uint32_t nl = 0;
     if (fs.shouldRender && fbw == sw && fbh == sh) {
         uint32_t ix;
         if (XR_SUCCEEDED(xrAcquireF(swap, NULL, &ix))) {
@@ -500,6 +703,10 @@ void xr_present(int fbw, int fbh) {
 
     XrCompositionLayerQuad dq[3];
     if (fs.shouldRender && d_k > 0.02f && d_mesh_ok && ofb_ok && xro_draw(fs.predictedDisplayTime, dq)) for (int i = 0; i < 3; i++) layers[nl++] = (const XrCompositionLayerBaseHeader *)&dq[i];
+    XrCompositionLayerQuad bq[2];
+    if (fs.shouldRender && nbars > 0 && ofb_ok && xro_bars(fs.predictedDisplayTime, bq)) for (int i = 0; i < 2; i++) layers[nl++] = (const XrCompositionLayerBaseHeader *)&bq[i];
+    XrCompositionLayerQuad vq[2];
+    if (fs.shouldRender && vox_on && ofb_ok && xro_voxel(fs.predictedDisplayTime, vq)) for (int i = 0; i < 2; i++) layers[nl++] = (const XrCompositionLayerBaseHeader *)&vq[i];
     XrFrameEndInfo fe = { XR_TYPE_FRAME_END_INFO }; fe.displayTime = fs.predictedDisplayTime; fe.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     fe.layerCount = nl; fe.layers = nl ? layers : NULL;
     xrEndFrameF(ses, &fe);
