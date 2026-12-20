@@ -694,6 +694,31 @@ void gfx_card_render(gfx_tex *target, const float *mvp, const float *mv, gfx_mes
     gfx_target_end(target);
 }
 
+#ifdef NG_XR
+/* VR: the card drawn into the framebuffer that is bound now (no clear, no resolve): the caller sets viewport, depth buffer and target */
+void gfx_card_draw(const float *mvp, const float *mv, gfx_mesh *board, gfx_mesh *front, gfx_tex *front_tex, gfx_mesh *back, gfx_tex *back_tex) {
+    if (!c3_prog) {
+        c3_prog = link_prog(C3_VS, C3_FS, "card3d");
+        c3_mvp = glGetUniformLocation(c3_prog, "mvp"); c3_mv = glGetUniformLocation(c3_prog, "mv");
+        c3_umode = glGetUniformLocation(c3_prog, "umode"); c3_utex = glGetUniformLocation(c3_prog, "tex");
+    }
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS);
+    glUseProgram(c3_prog);
+    glUniformMatrix4fv(c3_mvp, 1, 0, mvp); glUniformMatrix4fv(c3_mv, 1, 0, mv);
+    glUniform1i(c3_utex, 0);
+    glBindVertexArray(board->vao); glUniform1i(c3_umode, 0);
+    glDrawElements(GL_TRIANGLES, board->n, GL_UNSIGNED_SHORT, (const void *)0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, front_tex->id);
+    glBindVertexArray(front->vao); glUniform1i(c3_umode, 1);
+    glDrawElements(GL_TRIANGLES, front->n, GL_UNSIGNED_SHORT, (const void *)0);
+    glBindTexture(GL_TEXTURE_2D, back_tex->id);
+    glBindVertexArray(back->vao);
+    glDrawElements(GL_TRIANGLES, back->n, GL_UNSIGNED_SHORT, (const void *)0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+#endif
+
 /* Apple TV helpers: the OpenGL backend has no use for them */
 void  gfx_native_size(SDL_Window *win, int *w, int *h) { SDL_GL_GetDrawableSize(win, w, h); }
 int   gfx_refresh_hz(SDL_Window *win) { (void)win; return 60; }

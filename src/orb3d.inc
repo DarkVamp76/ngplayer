@@ -27,13 +27,15 @@ static void ob_gpu_init(void) {
     for (int i = 0; i < ob_nv; i++) { OV *o = &v[2][n[2]++]; for (int j = 0; j < 3; j++) o->a[j] = ob_u[i][j]; }
     const float *vp3[3] = { (const float *)v[0], (const float *)v[1], (const float *)v[2] };
     gfx_orb_init(vp3, n);
+    xr_orb_mesh(vp3, n);
     for (int p = 0; p < 3; p++) free(v[p]);
     ob_ready = 1;
 }
 /* draws the orb: centre cx, cy and radius R in logical pixels, spin angle, time, beat, the 64 smoothed band levels */
 static void ob_gpu_draw(float cx, float cy, float R, float spin, float t, float beat, const float *bs) {
     if (!ob_ready) ob_gpu_init();
-    flush();
     float c[9] = { VC[0].r, VC[0].g, VC[0].b, VC[1].r, VC[1].g, VC[1].b, VC[2].r, VC[2].g, VC[2].b };
+    if (xr_active()) { xr_orb(cx, cy, R, spin, t, beat, bs, c); return; }         /* VR: the orb is a real 3D object in front of the panel (xr.c) */
+    flush();
     gfx_orb_draw(cx + GFX_OX, cy + GFX_OY, R, spin, t, beat, bs, c);
 }

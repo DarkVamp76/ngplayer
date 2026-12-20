@@ -10,6 +10,9 @@ void xr_dice(float k, float u, float v, float home_r, float t, float hop, const 
 void xr_scene_begin(float view_w, float view_h);   /* start of a frame: the list of 3D objects is empty again; the size of the player view in view units */
 void xr_bar(float x, float y, float w, float h, float lvl, const float rgb[3], float pk);   /* a channel bar (track x, y, w, h in view units; level and peak 0..1): grows out of the panel */
 void xr_voxel(float x, float y, float w, float h, const float lv[64], const float cols[15]);   /* the voxel field: view area in view units, the 64 band levels, the colours c0 c1 c2 fog bg0 (15 floats): cubes standing in the room in front of the panel */
+void xr_card(int slot, void *board, void *front, void *ftex, void *back, void *btex, float cx, float cy, float qw, float ang, float tilt, float fit);   /* a sound card (slot 0 = header, 1 = Info page): the meshes / textures of the player, centre and box width in view units, turn angle, tilt and fit of the model */
+void xr_orb_mesh(const float *v[3], const int n[3]);   /* once: the three vertex sets of the orb (11 floats per vertex) */
+void xr_orb(float cx, float cy, float R, float spin, float t, float beat, const float *bs, const float *col);   /* the orb: centre / radius in view units, spin, time, beat, the 64 levels, the 3 colours (9 floats): a 3D object in front of the panel */
 void xr_dice_mesh(const float v[12][3], const int tri[20][3]);   /* once: the corners and faces of the die */
 #else
 static inline int  xr_init(int w, int h) { return -1; }
@@ -20,6 +23,9 @@ static inline void xr_dice(float k, float u, float v, float home_r, float t, flo
 static inline void xr_scene_begin(float view_w, float view_h) { }
 static inline void xr_bar(float x, float y, float w, float h, float lvl, const float rgb[3], float pk) { }
 static inline void xr_voxel(float x, float y, float w, float h, const float lv[64], const float cols[15]) { }
+static inline void xr_card(int slot, void *board, void *front, void *ftex, void *back, void *btex, float cx, float cy, float qw, float ang, float tilt, float fit) { }
+static inline void xr_orb_mesh(const float *v[3], const int n[3]) { }
+static inline void xr_orb(float cx, float cy, float R, float spin, float t, float beat, const float *bs, const float *col) { }
 static inline void xr_dice_mesh(const float v[12][3], const int tri[20][3]) { }
 #endif
 #endif

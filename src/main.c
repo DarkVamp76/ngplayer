@@ -2202,7 +2202,12 @@ static void draw_chip_k(int k, float x, float y, float h, float beat) {
     if (k == 0) chip_dip(xx, yy + hh * 0.25f, hh * 0.5f, beat);            /* the chip is half as high as the slot: centred in it */
     else {
         float b = 1.0f + 0.30f * beat, qx = xx, qy = yy + hh * 0.57f - hh * 0.56f, qw = cw * sc, qh = hh * 1.12f;
-        if (chip_swing) tex_quad(c3_texture_swing(k - 1), qx, qy, qw, qh, C(b, b, b, 1));
+        if (xr_active()) {                                /* VR: the card is a real 3D model in front of the panel (xr.c): the same meshes, drawn per eye */
+            C3Gl *g = &c3gl[k - 1]; const C3Model *cm = &C3M[k - 1];
+            if (g->ready) xr_card(chip_swing ? 1 : 0, g->mesh[0], g->mesh[1], g->lcd ? g->lcd : g->tex, g->mesh[2], g->btex, qx + qw / 2, qy + qh / 2, qw,
+                                  chip_swing ? C3_SWING_AMP * sinf(c3_swing_t * 1.1f) : c3_ang, cm->tilt > 0 ? cm->tilt : 0.17f, cm->fit > 0 ? cm->fit : 0.95f);
+        }
+        else if (chip_swing) tex_quad(c3_texture_swing(k - 1), qx, qy, qw, qh, C(b, b, b, 1));
         else {                                            /* the header card: a larger picture around the same card, drawn later on top of everything (chip_top_flush) */
             c3_top.tex = c3_texture(k - 1); c3_top.b = b; c3_top.ox = GFX_OX; c3_top.oy = GFX_OY;
             c3_top.x = qx - qw * (C3_OVER - 1) / 2; c3_top.y = qy - qh * (C3_OVER - 1) / 2; c3_top.w = qw * C3_OVER; c3_top.h = qh * C3_OVER;
