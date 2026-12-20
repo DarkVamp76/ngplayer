@@ -89,7 +89,14 @@ web: build/version.h
 soundfont:
 	sh tools/fetch-soundfont.sh
 
-.PHONY: all install clean FORCE web soundfont
+# Linux ARM64 build (OpenGL ES 3), cross-compiled in a Docker container: build/arm64/ngplayer
+# (e.g. Steam Frame; needs docker and a local Debian based image, default node:22)
+ARM64_IMAGE ?= node:22
+aarch64:
+	docker run --rm -e SRC_LIST="$(SRC)" -e HOST_UID=$$(id -u) -e HOST_GID=$$(id -g) -e VERSION="$(VERSION)" \
+		-v $(CURDIR):/src -v $(CURDIR)/tools/build_aarch64.sh:/b.sh:ro $(ARM64_IMAGE) sh /b.sh
+
+.PHONY: all install clean FORCE web soundfont aarch64
 
 build/nettest: tools/nettest.c src/net.c
 	@mkdir -p build
