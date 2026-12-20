@@ -3005,6 +3005,7 @@ static void song_end_advance(void) {        /* song ended -> next entry (a new r
     if (g_rand) { if (npl > 1 || (npl == 1 && pl[cur].ma_id > 0)) next_user(1); return; }
     if (!last_of_group(cur)) next_prev(1);                                          /* no repeat: the list plays through and stops after its last song */
 }
+static float dice_big, dice_home_x, dice_home_y, dice_home_s;   /* dice_big: 0..1, how far the dice has flown out (see draw_dice_big); home = where the small one sits (VR flight) */
 static int dice_roll, dice_stop_req;         /* rolling / the module has arrived, stop as soon as the roll was long enough */
 static float dice_t, dice_since, dice_hop, dice_w[3], dice_Rm[3][3] = { {1, 0, 0}, {0, 1, 0}, {0, 0, 1} };   /* orientation + angular velocity */
 
@@ -3207,6 +3208,10 @@ static void dice_shadow(float cx, float cy, float sc, float hopw, const float Rm
 }
 static void dice_render(float cx, float cy, float s, int interactive) {
     dice_step();
+    if (interactive) {
+        if (xr_active() && dice_big > 0.03f) return;                  /* VR: it flies through the room, the small one is away */
+        dice_home_x = cx; dice_home_y = cy; dice_home_s = s;
+    }
     int hv = interactive ? hit(cx - s * 1.6f, cy - s * 1.8f, s * 3.2f, s * 3.6f) : 0;
     float sc0 = s * 1.32f * (hv && !dice_roll ? 1.14f : 1.0f);
     float hop = dice_roll ? fabsf(sinf(dice_since * 9.0f)) * s * 0.9f * dice_hop : 0;
@@ -3269,10 +3274,20 @@ static void draw_dice(float cx, float cy, float s) { dice_render(cx, cy, s, 1); 
 
 /* While a random module is being fetched the dice dances over the whole screen, big: it flies a loop that covers the screen, tumbling and
  * hopping, on a dimmed screen. It grows in when the roll starts and shrinks away when the module has arrived (it settles on a face). */
-static float dice_big;
 static void draw_dice_big(float W, float H) {
     float dt = (float)g_dt > 0.1f ? 0.1f : (float)g_dt;
     dice_big += ((dice_roll ? 1.0f : 0.0f) - dice_big) * (dt * 5 > 1 ? 1 : dt * 5);
+    if (xr_active()) {                                    /* VR: the dice flies through the room as a real 3D object (see xr.c) */
+        static int meshed;
+        if (!meshed) { if (!d20_ready) d20_init(); xr_dice_mesh(D20.v, D20.tri); meshed = 1; }
+        if (dice_big < 0.02f) { xr_dice(0, 0, 0, 0, 0, 0, dice_Rm, (const float[3]){ 0, 0, 0 }); return; }
+        dice_step();
+        float V[3][3], M[3][3], hopv = dice_roll ? fabsf(sinf(dice_since * 9.0f)) * dice_hop : 0;
+        dice_view(V); m3_mul(M, V, dice_Rm);
+        float acc[3] = { VC[0].r, VC[0].g, VC[0].b };
+        xr_dice(dice_big, dice_home_x / W, dice_home_y / H, dice_home_s * 1.32f / W, dice_t, hopv, M, acc);
+        return;
+    }
     if (dice_big < 0.02f) return;
     dice_step();
     float m = W < H ? W : H, s = 0.15f * m * dice_big, t = dice_t;
@@ -5904,6 +5919,7 @@ static void iter(void) {
 #endif
         int mxi, myi;
         Uint32 mb = SDL_GetMouseState(&mxi, &myi);
+        { int xpx, xpy, xpd; if (xr_pointer(ww, wh, &xpx, &xpy, &xpd)) { mxi = xpx; myi = xpy; mb = xpd ? SDL_BUTTON(SDL_BUTTON_LEFT) : 0; } }      /* VR: the controller ray */
         mouse_down = (mb & SDL_BUTTON(SDL_BUTTON_LEFT)) != 0;
         float k = ww ? (float)fdw / (float)ww / view_scale : 1;
         mx = ((float)mxi - (float)vpx / ((float)fdw / (ww ? ww : 1))) * k; my = ((float)myi - (float)(fdh - dh - vpy) / ((float)fdh / (wh ? wh : 1))) * k;
