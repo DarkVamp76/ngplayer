@@ -5758,7 +5758,7 @@ static void iter(void) {
                     float wy = (float)e.wheel.y;
 #endif
                     if (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) wy = -wy;
-                    if (g_mobile) ls_wheel(-wy * 3); else list_scroll -= e.wheel.y * 3;
+                    if (g_mobile) ls_wheel(-wy * 3); else list_scroll -= (e.wheel.y ? (float)e.wheel.y : wy) * 3;      /* (VR: the pushed event may arrive with y 0 and only preciseY) */
                 }
                 else if (e.wheel.x) pat_ch0 -= e.wheel.x;
                 else if (SDL_GetModState() & KMOD_SHIFT) pat_ch0 -= e.wheel.y;
@@ -6083,8 +6083,12 @@ static void iter(void) {
             if (spent < period * 0.85) SDL_Delay((Uint32)((period * 0.85 - spent) * 1000));
         }
 #else
-        /* never faster than about 60 frames a second, whether or not the driver really waits for the display (some Windows drivers return from the swap at once: hundreds of frames a second, an idle laptop at 50 percent GPU) */
-        if (spent < 0.0155) SDL_Delay((Uint32)((0.0165 - spent) * 1000));
+        /* never faster than the monitor's rate, whether or not the driver really waits for the display (some Windows drivers return from the swap at once: hundreds of frames a second, an idle laptop at 50 percent GPU) */
+        if (!xr_active()) {      /* (VR: xrWaitFrame paces, at the headset's rate: 72, 90, 120 ...) */
+            static double cap_period = 1.0 / 60.0; static int cap_n;
+            if ((cap_n++ % 120) == 0) { SDL_DisplayMode dm; int di = SDL_GetWindowDisplayIndex(win); if (di >= 0 && SDL_GetCurrentDisplayMode(di, &dm) == 0 && dm.refresh_rate >= 30 && dm.refresh_rate <= 360) cap_period = 1.0 / (double)dm.refresh_rate; else cap_period = 1.0 / 60.0; }      /* the monitor's rate (165 Hz ...) */
+            if (spent < cap_period * 0.94) SDL_Delay((Uint32)((cap_period * 0.99 - spent) * 1000));
+        }
 #endif
 #endif
     }
