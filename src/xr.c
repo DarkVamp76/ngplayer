@@ -34,7 +34,7 @@ static double t_fps;
 
 /* panel pose in the LOCAL space: position, yaw (upright always); size = panel_w x panel_h metres */
 static float pan_x = 0, pan_yaw = 0;
-static XrActionSet aset; static XrAction a_trig, a_grip, a_stick, a_click, a_aim; static XrSpace aim_sp[2]; static XrPath hand_p[2];
+static XrActionSet aset; static XrAction a_trig, a_grip, a_stick, a_click, a_aim, a_alt; static XrSpace aim_sp[2]; static XrPath hand_p[2];
 static int act_ok, ptr_hand = 1, ptr_on, ptr_x, ptr_y, ptr_down, grab_h = -1;
 static float grab_off[3], grab_rel, scroll_acc; static int trig_prev[2], click_prev[2];
 static double t_prev; static int ww_cache, wh_cache;
@@ -101,6 +101,17 @@ static PFN_xrGetActionStateBoolean xrGetActionStateBooleanF; static PFN_xrLocate
 
 static PFN_xrPollEvent xrPollEventF;
 static PFN_xrBeginSession xrBeginSessionF;
+static int hz_ext;
+static void set_refresh(XrSession ses, XrInstance inst, PFN_xrGetInstanceProcAddr gipa) {      /* the highest rate up to NGPLAYER_VR_HZ (default 90) */
+    if (!hz_ext) return;
+    PFN_xrEnumerateDisplayRefreshRatesFB en = 0; PFN_xrRequestDisplayRefreshRateFB rq = 0;
+    gipa(inst, "xrEnumerateDisplayRefreshRatesFB", (PFN_xrVoidFunction *)&en); gipa(inst, "xrRequestDisplayRefreshRateFB", (PFN_xrVoidFunction *)&rq);
+    if (!en || !rq) return;
+    uint32_t n = 0; float r[16]; if (XR_FAILED(en(ses, 0, &n, 0)) || n == 0 || n > 16 || XR_FAILED(en(ses, n, &n, r))) return;
+    const char *e = getenv("NGPLAYER_VR_HZ"); float want = e ? (float)atof(e) : 90.0f, best = 0;
+    for (uint32_t i = 0; i < n; i++) { fprintf(stderr, "xr: display rate %.0f Hz available\n", r[i]); if (r[i] <= want + 0.5f && r[i] > best) best = r[i]; }
+    if (best > 0) fprintf(stderr, "xr: request %.0f Hz -> %d\n", best, (int)rq(ses, best));
+}
 static PFN_xrEndSession xrEndSessionF;
 static PFN_xrWaitFrame xrWaitFrameF;
 static PFN_xrBeginFrame xrBeginFrameF;
@@ -130,12 +141,13 @@ int xr_init(int w, int h) {
     if (!eglChooseConfig(dpy, ca, &cfg, 1, &ncfg) || ncfg < 1) { fprintf(stderr, "xr: EGL config %d not found\n", cid); return -1; }
 
     PFN_xrCreateInstance xrCreateInstanceF = 0; xrGIPA(XR_NULL_HANDLE, "xrCreateInstance", (PFN_xrVoidFunction *)&xrCreateInstanceF);
-    const char *exts[] = { XR_MNDX_EGL_ENABLE_EXTENSION_NAME, XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME };
+    const char *exts[] = { XR_MNDX_EGL_ENABLE_EXTENSION_NAME, XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME, XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME };
     XrInstanceCreateInfo ici = { XR_TYPE_INSTANCE_CREATE_INFO };
     strcpy(ici.applicationInfo.applicationName, "ngPlayer"); ici.applicationInfo.applicationVersion = 1;
     strcpy(ici.applicationInfo.engineName, "ngplayer"); ici.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
-    ici.enabledExtensionCount = 2; ici.enabledExtensionNames = exts;
-    XC(xrCreateInstanceF(&ici, &inst));
+    ici.enabledExtensionCount = 3; ici.enabledExtensionNames = exts;
+    if (XR_SUCCEEDED(xrCreateInstanceF(&ici, &inst))) hz_ext = 1;
+    else { ici.enabledExtensionCount = 2; XC(xrCreateInstanceF(&ici, &inst)); }      /* (no refresh rate extension: the runtime's own rate) */
 
     PFN_xrGetSystem xrGetSystemF; PFN_xrGetOpenGLESGraphicsRequirementsKHR reqF; PFN_xrCreateSession xrCreateSessionF;
     PFN_xrCreateReferenceSpace xrCreateReferenceSpaceF; PFN_xrEnumerateSwapchainFormats xrEnumFormatsF;
@@ -184,8 +196,8 @@ int xr_init(int w, int h) {
     struct { XrAction *a; const char *n; XrActionType t; } defs[] = {
         { &a_trig, "trigger", XR_ACTION_TYPE_FLOAT_INPUT }, { &a_grip, "grip", XR_ACTION_TYPE_FLOAT_INPUT },
         { &a_stick, "stick", XR_ACTION_TYPE_VECTOR2F_INPUT }, { &a_click, "stickclick", XR_ACTION_TYPE_BOOLEAN_INPUT },
-        { &a_aim, "aim", XR_ACTION_TYPE_POSE_INPUT } };
-    for (int i = 0; i < 5; i++) {
+        { &a_aim, "aim", XR_ACTION_TYPE_POSE_INPUT }, { &a_alt, "alt", XR_ACTION_TYPE_BOOLEAN_INPUT } };
+    for (int i = 0; i < 6; i++) {
         XrActionCreateInfo ai = { XR_TYPE_ACTION_CREATE_INFO }; ai.actionType = defs[i].t; strcpy(ai.actionName, defs[i].n); strcpy(ai.localizedActionName, defs[i].n);
         ai.countSubactionPaths = 2; ai.subactionPaths = hand_p; XC(xrCreateActionF(aset, &ai, defs[i].a));
     }
@@ -193,7 +205,7 @@ int xr_init(int w, int h) {
         static const char *profiles[] = { "/interaction_profiles/oculus/touch_controller", "/interaction_profiles/valve/frame_controller", "/interaction_profiles/khr/simple_controller" };
         static const char *sides[] = { "/user/hand/left", "/user/hand/right" };
         for (int pi = 0; pi < 3; pi++) {
-            XrActionSuggestedBinding b[16]; int nb = 0; char path[16][96];
+            XrActionSuggestedBinding b[20]; int nb = 0; char path[20][96];
             for (int hd = 0; hd < 2; hd++) {
                 const char *sd = sides[hd]; XrAction acts[6]; const char *ins[6]; int na = 0;
                 if (pi < 2) {
@@ -201,6 +213,10 @@ int xr_init(int w, int h) {
                     acts[na] = a_stick; ins[na++] = "/input/thumbstick"; acts[na] = a_click; ins[na++] = "/input/thumbstick/click";
                 } else { acts[na] = a_trig; ins[na++] = "/input/select/click"; acts[na] = a_grip; ins[na++] = "/input/menu/click"; }
                 acts[na] = a_aim; ins[na++] = "/input/aim/pose";
+                if (pi < 2) {                                                    /* the face buttons also give the right click (menu): A / B right hand, X / Y left hand */
+                    const char *fb[2] = { hd ? "/input/a/click" : "/input/x/click", hd ? "/input/b/click" : "/input/y/click" };
+                    for (int k = 0; k < 2; k++) { snprintf(path[nb], sizeof path[nb], "%s%s", sd, fb[k]); b[nb].action = a_alt; xrStringToPathF(inst, path[nb], &b[nb].binding); nb++; }
+                }
                 for (int k = 0; k < na; k++) { snprintf(path[nb], sizeof path[nb], "%s%s", sd, ins[k]); b[nb].action = acts[k]; xrStringToPathF(inst, path[nb], &b[nb].binding); nb++; }
             }
             XrPath prof; xrStringToPathF(inst, profiles[pi], &prof);
@@ -237,7 +253,7 @@ static void push_rbutton(int down) {
     e.button.state = down ? SDL_PRESSED : SDL_RELEASED; e.button.clicks = 1; e.button.x = ptr_x; e.button.y = ptr_y; SDL_PushEvent(&e);
 }
 
-/* controllers: pointer ray on the panel, trigger = click, stick click = right click, stick Y = scroll, stick X = size, grip = grab the panel and move it */
+/* controllers: pointer ray on the panel, trigger = click, stick click / face buttons = right click, RIGHT stick Y = scroll, grip held = grab and move the panel, and then stick X = size */
 static void controllers(XrTime when, double dt) {
     if (!act_ok) return;
     XrActiveActionSet as = { aset, XR_NULL_PATH }; XrActionsSyncInfo si = { XR_TYPE_ACTIONS_SYNC_INFO }; si.countActiveActionSets = 1; si.activeActionSets = &as;
@@ -250,6 +266,7 @@ static void controllers(XrTime when, double dt) {
         gi.action = a_grip; xrGetActionStateFloatF(ses, &gi, &f); grip[h] = f.isActive ? f.currentState : 0;
         gi.action = a_stick; xrGetActionStateVector2fF(ses, &gi, &v); stx[h] = v.isActive ? v.currentState.x : 0; sty[h] = v.isActive ? v.currentState.y : 0;
         gi.action = a_click; xrGetActionStateBooleanF(ses, &gi, &b); clk[h] = b.isActive && b.currentState;
+        gi.action = a_alt; xrGetActionStateBooleanF(ses, &gi, &b); if (b.isActive && b.currentState) clk[h] = 1;
         XrSpaceLocation loc = { XR_TYPE_SPACE_LOCATION };
         ok[h] = XR_SUCCEEDED(xrLocateSpaceF(aim_sp[h], space, when, &loc)) && (loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) && (loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT);
         if (ok[h]) {
@@ -274,8 +291,9 @@ static void controllers(XrTime when, double dt) {
         pan_x = pos[gh][0] + grab_off[0] * c + grab_off[2] * sn; panel_y = pos[gh][1] + grab_off[1]; panel_z = pos[gh][2] - grab_off[0] * sn + grab_off[2] * c;
         pan_yaw = yaw[gh] + grab_rel;
     }
-    /* size: stick X of the pointing hand (right = bigger) */
-    if (fabsf(stx[h]) > 0.2f) { panel_w *= expf(stx[h] * (float)dt * 0.9f); if (panel_w < 0.6f) panel_w = 0.6f; if (panel_w > 9.0f) panel_w = 9.0f; panel_h = panel_w * (float)sh / (float)sw; }
+    /* size: only while the grip is held (the same button that moves the panel): stick X of either hand (right = bigger) */
+    float szx = fabsf(stx[0]) > fabsf(stx[1]) ? stx[0] : stx[1];
+    if (gh >= 0 && fabsf(szx) > 0.2f) { panel_w *= expf(szx * (float)dt * 0.9f); if (panel_w < 0.6f) panel_w = 0.6f; if (panel_w > 9.0f) panel_w = 9.0f; panel_h = panel_w * (float)sh / (float)sw; }
 
     /* ray against the panel plane */
     ptr_on = 0;
@@ -294,8 +312,8 @@ static void controllers(XrTime when, double dt) {
     int down = trig[h] && ptr_on && gh < 0;
     if (down != ptr_down) { if (ptr_on || !down) push_button(down); ptr_down = down; }
     if (ptr_on && gh < 0) {
-        int rc = clk[h]; if (rc != click_prev[h]) { push_rbutton(rc); }
-        if (fabsf(sty[h]) > 0.25f) { scroll_acc += sty[h] * (float)dt * 14.0f; int tk = (int)scroll_acc; if (tk) {
+        int rc = clk[h]; if (rc != click_prev[h]) { push_rbutton(rc); fprintf(stderr, "xr: right click %s\n", rc ? "down" : "up"); }
+        if (fabsf(sty[1]) > 0.25f) { scroll_acc += sty[1] * (float)dt * 14.0f; int tk = (int)scroll_acc; if (tk) {
             scroll_acc -= tk; SDL_Event e; SDL_zero(e); e.type = SDL_MOUSEWHEEL; e.wheel.y = tk; e.wheel.preciseY = (float)tk; SDL_PushEvent(&e); } }
     }
     for (int i = 0; i < 2; i++) { trig_prev[i] = trig[i]; click_prev[i] = clk[i]; }
@@ -672,7 +690,7 @@ static int xro_voxel(XrTime when, XrCompositionLayerQuad *q) {
     float ca = cosf(pan_yaw), sa = sinf(pan_yaw), Rg[3] = { ca, 0, -sa }, Up[3] = { 0, 1, 0 }, N[3] = { sa, 0, ca };
     const int NS = 10, KM = 20;
     float mpu = panel_w / sc_vw, Wm = vox_w * mpu * 0.92f, e = Wm / 64.0f;
-    float lx0 = ((vox_x + vox_w * 0.04f) / sc_vw - 0.5f) * panel_w, ly0 = (0.5f - (vox_y + vox_h) / sc_vh) * panel_h + 0.22f * vox_h * (panel_h / sc_vh), lz0 = 0.02f;     /* the front-left-bottom corner of the field is at depth NS*e */
+    float lx0 = ((vox_x + vox_w * 0.04f) / sc_vw - 0.5f) * panel_w, ly0 = (0.5f - (vox_y + vox_h) / sc_vh) * panel_h + 0.06f * vox_h * (panel_h / sc_vh), lz0 = 0.02f;     /* the front-left-bottom corner of the field is at depth NS*e */
     float org[3] = { pan_x + Rg[0] * lx0 + N[0] * lz0, panel_y + ly0, panel_z + Rg[2] * lx0 + N[2] * lz0 };
     float ax[3] = { Rg[0] * e, Rg[1] * e, Rg[2] * e }, ay[3] = { 0, e, 0 }, az[3] = { N[0] * e, N[1] * e, N[2] * e };
     float cl[3] = { Wm / 2, KM * e / 2, NS * e / 2 };
@@ -795,7 +813,7 @@ static int xro_orb(XrTime when, XrCompositionLayerQuad *q) {
     XrViewState vs = { XR_TYPE_VIEW_STATE }; XrView vw[2] = { { XR_TYPE_VIEW }, { XR_TYPE_VIEW } }; uint32_t nv = 0;
     if (XR_FAILED(xrLocateViewsF(ses, &li, &vs, 2, &nv, vw)) || nv != 2) return 0;
     float ca = cosf(pan_yaw), sa = sinf(pan_yaw), Rg[3] = { ca, 0, -sa }, Up[3] = { 0, 1, 0 }, N[3] = { sa, 0, ca };
-    float mpu = panel_w / sc_vw * 0.65f, hr = 1.5f * orb_R * mpu;                  /* the orb is shown at 65 % of the 2D size: it stands in the room */
+    float mpu = panel_w / sc_vw * 0.845f, hr = 1.5f * orb_R * mpu;                  /* the orb is shown at 84.5 % of the 2D size: it stands in the room */
     float lx = (orb_cx / sc_vw - 0.5f) * panel_w, ly = (0.5f - orb_cy / sc_vh) * panel_h, lz = hr + 0.03f;
     float oc[3] = { pan_x + Rg[0] * lx + N[0] * lz, panel_y + ly, panel_z + Rg[2] * lx + N[2] * lz };
     GLint sv_fb, sv_prog, sv_vao, sv_vp[4], sv_buf; GLboolean sv_blend = glIsEnabled(GL_BLEND), sv_dt = glIsEnabled(GL_DEPTH_TEST), sv_cull = glIsEnabled(GL_CULL_FACE), sv_sc = glIsEnabled(GL_SCISSOR_TEST), sv_dm;
@@ -838,7 +856,7 @@ void xr_present(int fbw, int fbh) {
             fprintf(stderr, "xr: session state %d\n", (int)e->state); state = (int)e->state;
             if (e->state == XR_SESSION_STATE_READY) {
                 XrSessionBeginInfo bgi = { XR_TYPE_SESSION_BEGIN_INFO }; bgi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
-                if (XR_SUCCEEDED(xrBeginSessionF(ses, &bgi))) running = 1;
+                if (XR_SUCCEEDED(xrBeginSessionF(ses, &bgi))) { running = 1; set_refresh(ses, inst, xrGIPA); }
             } else if (e->state == XR_SESSION_STATE_STOPPING) { xrEndSessionF(ses); running = 0; }
             else if (e->state == XR_SESSION_STATE_EXITING || e->state == XR_SESSION_STATE_LOSS_PENDING) { running = 0; active = 0; }
         }
