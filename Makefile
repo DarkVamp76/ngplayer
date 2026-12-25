@@ -96,7 +96,16 @@ aarch64:
 	docker run --rm -e SRC_LIST="$(SRC)" -e HOST_UID=$$(id -u) -e HOST_GID=$$(id -g) -e VERSION="$(VERSION)" \
 		-v $(CURDIR):/src -v $(CURDIR)/tools/build_aarch64.sh:/b.sh:ro $(ARM64_IMAGE) sh /b.sh
 
-.PHONY: all install clean FORCE web soundfont aarch64
+# Steam Frame package (VR, no Steam store): the ARM64 binary, the install script that adds it to the Steam library, the start script and the library pictures
+# -> dist/ngPlayer-<version>-steam-frame-aarch64.tar.gz (build/arm64/ngplayer comes from "make aarch64")
+frame-zip:
+	@test -x build/arm64/ngplayer || { echo "run 'make aarch64' first"; exit 1; }
+	rm -rf build/frame && mkdir -p build/frame/ngPlayer-frame dist
+	cp build/arm64/ngplayer packaging/frame/install-frame.sh packaging/frame/start-vr.sh packaging/frame/cef-call.py packaging/frame/README.txt LICENSE build/frame/ngPlayer-frame/
+	cp -r packaging/frame/art build/frame/ngPlayer-frame/
+	tar -C build/frame -czf dist/ngPlayer-$(VERSION)-steam-frame-aarch64.tar.gz ngPlayer-frame
+
+.PHONY: all install clean FORCE web soundfont aarch64 frame-zip
 
 build/nettest: tools/nettest.c src/net.c
 	@mkdir -p build
