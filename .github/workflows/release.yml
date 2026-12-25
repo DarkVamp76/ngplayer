@@ -70,8 +70,12 @@ jobs:
           curl -fsSL -o /tmp/sdl2-mingw.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.tar.gz
           tar xzf /tmp/sdl2-mingw.tar.gz -C build/win-deps
           make windows-zip VERSION="${GITHUB_REF_NAME}"
+      - name: Steam Frame Paket (ARM64-Cross-Build im Container)
+        run: |
+          make aarch64 VERSION="${GITHUB_REF_NAME}"
+          make frame-zip VERSION="${GITHUB_REF_NAME}"
       - name: Pruefsumme
-        run: cd dist && sha256sum *.AppImage *-windows-x64.zip > SHA256SUMS
+        run: cd dist && sha256sum *.AppImage *-windows-x64.zip *-steam-frame-aarch64.tar.gz > SHA256SUMS
       - name: Release veroeffentlichen
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -79,6 +83,7 @@ jobs:
           files: |
             dist/*.AppImage
             dist/*-windows-x64.zip
+            dist/*-steam-frame-aarch64.tar.gz
             dist/SHA256SUMS
           generate_release_notes: true
       - uses: actions/upload-artifact@v4
