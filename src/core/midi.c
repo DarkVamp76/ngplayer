@@ -109,6 +109,7 @@ struct Midi {
     double length;
     MidiInfo info;
     int notes_ch[NCH];
+    int sx_sc88;                                                         /* GS messages only the SC-88 generation sends: the mode set (00 00 7F) and the part parameters 40 4x (found in the SC-88 demo files, not in the SC-55 ones) */
     int sx_mt32, sx_gs, sx_xg, sx_gm, sx_gm2;                            /* SysEx messages of each kind found in the file (what the file was written for) */
     char lcd[24];
     uint8_t *syx; size_t syx_len; char syx_name[48]; int syx_msgs; char syx_key[512]; int syx_kept; char disp_title[24];      /* the .syx file next to the MIDI file */
@@ -360,6 +361,7 @@ static void sysex_note(Midi *m, const uint8_t *d, uint32_t sl) {
     if (d[0] == 0x41 && sl >= 6) {
         if (d[2] == 0x16) m->sx_mt32++;                                 /* the MT-32 has its own model id */
         else if (d[2] == 0x42 || d[2] == 0x45) m->sx_gs++;              /* Sound Canvas (GS) and its display */
+        if (d[2] == 0x42 && d[3] == 0x12 && sl >= 9 && ((d[4] == 0x00 && d[5] == 0x00 && d[6] == 0x7F) || (d[4] == 0x40 && (d[5] & 0xF0) == 0x40))) m->sx_sc88++;
         if (d[2] == 0x16 && d[3] == 0x12 && sl >= 10 && d[4] == 0x10 && d[5] == 0x00) {      /* the MT-32 system area (10 00 xx): 00 master tune, 01 reverb mode, 02 reverb time, 03 reverb level; the last message of the file counts */
             for (uint32_t k = 0; k < sl - 9; k++) { unsigned ad = (unsigned)d[6] + k; if (ad >= 1 && ad <= 3) m->mtrev[ad - 1] = (int8_t)d[7 + k]; }
         }
@@ -795,7 +797,7 @@ void midi_info(const Midi *m, MidiInfo *out) {
     *out = m->info; for (int k = 0; k < 3; k++) out->mt_reverb[k] = m->mtrev[k];
     const char *s = m->sx_mt32 ? "MT-32" : m->sx_gs ? "GS" : m->sx_xg ? "XG" : m->sx_gm2 ? "GM2" : "GM";
     snprintf(out->standard, sizeof out->standard, "%s", s);
-    out->standard_known = m->sx_mt32 || m->sx_gs || m->sx_xg || m->sx_gm2 || m->sx_gm;
+    out->standard_known = m->sx_mt32 || m->sx_gs || m->sx_xg || m->sx_gm2 || m->sx_gm; out->sc88 = m->sx_sc88 > 0;
     snprintf(out->lcd, sizeof out->lcd, "%s", m->lcd); snprintf(out->syx, sizeof out->syx, "%s", m->syx_name); out->syx_msgs = m->syx_msgs; out->syx_kept = m->syx_kept;
 }
 void midi_chan_fx(const Midi *m, int c, MidiChanFx *o) {
