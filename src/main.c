@@ -2062,39 +2062,66 @@ static int has_mt32(const char *t) {
     for (; t && *t && k + 1 < sizeof n; t++) if (isalnum((unsigned char)*t)) n[k++] = (char)tolower((unsigned char)*t);
     n[k] = 0; return strstr(n, "mt32") != NULL;
 }
+/* Which Roland module a name says (title, file name, folders, label or name of the MIDI interface; spaces, dashes and case do not matter): 1 = MT-32, 2 = SC-55 (also SC-155 and the SC-55mkII),
+ * 3 = SC-88 (also the SC-88 Pro and SC-8820), 0 = none. The first one named wins. */
+static int module_in_name(const char *t) {
+    char n[600]; size_t k = 0;
+    for (; t && *t && k + 1 < sizeof n; t++) if (isalnum((unsigned char)*t)) n[k++] = (char)tolower((unsigned char)*t);
+    n[k] = 0;
+    const char *m = strstr(n, "mt32"), *a = strstr(n, "sc88"), *b = strstr(n, "sc55"), *c = strstr(n, "sc155");
+    if (!b || (c && c < b)) b = c;
+    const char *best = NULL; int r = 0;
+    if (m) { best = m; r = 1; }
+    if (b && (!best || b < best)) { best = b; r = 2; }
+    if (a && (!best || a < best)) { best = a; r = 3; }
+    return r;
+}
 static const char *ml_get(const char *key);
-static int mt32_port_in_use(void) {                  /* the MIDI output in use is an interface called MT32 (its own label, or the name of the port) */
+static int module_port_in_use(void) {                /* the MIDI output in use is an interface called MT32, SC55 / SC155 or SC88 (its own label, or the name of the port): 0 none, 1 MT-32, 2 SC-55, 3 SC-88 */
 #if NG_HWMIDI
     if (!midi_hardware_on()) return 0;
     static char oid[32]; static int res; const char *id = midi_output_id();
     if (strcmp(oid, id)) {
-        snprintf(oid, sizeof oid, "%s", id); res = has_mt32(midi_output_name());
+        snprintf(oid, sizeof oid, "%s", id); res = module_in_name(midi_output_name());
         MidiOutPort p[16]; int n = midi_output_ports(p, 16);
-        for (int i = 0; i < n && !res; i++) if (!strcmp(p[i].id, id)) { const char *l = ml_get(p[i].key); res = has_mt32(p[i].client) || has_mt32(p[i].label) || (l && has_mt32(l)); }
+        for (int i = 0; i < n && !res; i++) if (!strcmp(p[i].id, id)) { const char *l = ml_get(p[i].key); res = module_in_name(p[i].client); if (!res) res = module_in_name(p[i].label); if (!res && l) res = module_in_name(l); }
     }
     return res;
 #else
     return 0;
 #endif
 }
-static int mt32_hint(void) {
+static int module_hint(void) {                       /* the module the file is meant for, as far as a name says: the MIDI interface in use first, then the title, file name and folders */
     if (!g_song || !song_is_midi(g_song)) return 0;
     static const Song *cs; static int cc = -2, cr; static char coid[32]; const char *oid = NG_HWMIDI && midi_hardware_on() ? midi_output_id() : "";
     if (cs != g_song || cc != cur || strcmp(coid, oid)) {
         cs = g_song; cc = cur; snprintf(coid, sizeof coid, "%s", oid);
-        cr = (cur >= 0 && cur < npl && (has_mt32(pl[cur].label) || has_mt32(pl[cur].path))) || has_mt32(song_title(g_song)) || mt32_port_in_use();
+        cr = module_port_in_use();
+        if (!cr && cur >= 0 && cur < npl) { cr = module_in_name(pl[cur].label); if (!cr) cr = module_in_name(pl[cur].path); }
+        if (!cr) cr = module_in_name(song_title(g_song));
+        if (!cr && song_midi_sc88(g_song)) cr = 3;           /* nothing named: the file itself sends SC-88 only GS messages (measured: 17 of 28 SC-88 demo files, none of the 13 SC-55 demos) */
     }
     return cr;
 }
-static int chip_kind(void) { return g_song && mt32_hint() ? 7 : chip_kind_song(g_song); }
+static int mt32_hint(void) { return module_hint() == 1; }
+static int chip_kind(void) {
+    static int tk = -1; if (tk < 0) { const char *e = getenv("NGPLAYER_TEST_KIND"); tk = e ? atoi(e) : 0; }      /* test: this chip for every MIDI file (9 = the single-height module) */
+    if (tk > 0 && g_song && song_is_midi(g_song)) return tk;
+    int h = g_song ? module_hint() : 0;
+    if (h == 1) return 7;                                /* MT-32 */
+    if (h == 3) return 9;                                /* SC-88 */
+    if (h == 2) return 6;                                /* SC-55 */
+    return chip_kind_song(g_song);
+}
 #include "card3d.inc"
 /* The display of the MT-32 module: the title of the MIDI file in its 2 x 20 character LCD. The front picture of the module (the baked panel with an empty green display) is drawn into a render
  * target and the characters on top of it, in the cells of a character LCD; the 3D card uses that target as its front picture instead of the baked one. Done again when the title changes. */
 /* the Sound Canvas style module: the 16 channel bar graph of its display runs with the real levels of the MIDI channels (the rest of the front is the baked picture) */
 static void module_bars_update(void) {
 #if NG_MIDI
-    if (!g_song || !song_is_midi(g_song) || chip_kind() != 6) return;
-    const int mi = 5; c3_setup(mi);
+    const int kind = chip_kind();
+    if (!g_song || !song_is_midi(g_song) || (kind != 6 && kind != 9)) return;
+    const int mi = kind - 1, k88 = kind == 9; c3_setup(mi);
     C3Gl *g = &c3gl[mi]; const C3Model *m = &C3M[mi];
     /* the bar of a part follows the level of the sound it makes (the peak of its dry signal, dB), like the display of the real module: rows = 15.0 + 0.52 * dB of the 15 rows above the bottom row
      * (first fit 13.0: the measured heights were too low, raised after a check by eye), fitted on two videos of an SC-155 (Doom 2 songs: Barrels 'o' Fun and ENTRYWAY, 12 parts, residual 1.5 rows).
@@ -2115,17 +2142,18 @@ static void module_bars_update(void) {
     gfx_set_params((float)m->tw, (float)m->th, 1.0f); gfx_set_texture(fonttex);
     set_additive(0);
     tex_quad(g->tex, 0, 0, (float)m->tw, (float)m->th, C(1, 1, 1, 1));                              /* the baked front */
-    const float kx = (float)m->tw / 1744.0f, ky = (float)m->th / 352.0f;                              /* the bar graph of tools/make_module_panel.py (1744 x 352): x 668 .. 1030, its bottom row at 252 */
-    const float bx0 = 668.0f, cw = (1030.0f - 668.0f) / 16.0f, pitch = 7.8f;
-    const col on = C(64 / 255.0f, 36 / 255.0f, 4 / 255.0f, 1), off = C(244 / 255.0f, 186 / 255.0f, 38 / 255.0f, 1);
+    const float kx = (float)m->tw / (k88 ? 1860.0f : 1744.0f), ky = (float)m->th / (k88 ? 540.0f : 352.0f);                              /* the bar graph of tools/make_module_panel.py (1744 x 352): x 668 .. 1030, its bottom row at 252 */
+    const float bx0 = 668.0f, bx1 = k88 ? 1100.0f : 1030.0f, cw = (bx1 - bx0) / 16.0f, pitch = k88 ? 8.4f : 7.8f, ybot = k88 ? 280.0f : 252.0f, rowh = k88 ? 6.0f : 5.4f;      /* (tools/make_sc88_panel.py: 1860 x 540) */
+    const col on = k88 ? C(66 / 255.0f, 36 / 255.0f, 4 / 255.0f, 1) : C(64 / 255.0f, 36 / 255.0f, 4 / 255.0f, 1), off = k88 ? C(244 / 255.0f, 184 / 255.0f, 36 / 255.0f, 1) : C(244 / 255.0f, 186 / 255.0f, 38 / 255.0f, 1);
     {   /* the amber of the display over the 14 rows of the baked picture (the same lamp gradient), then 16 rows */
-        float y0 = 124.0f, y1 = 257.0f, k0 = 1.0f - 0.07f * (y0 - 70.0f) / 210.0f, k1 = 1.0f - 0.07f * (y1 - 70.0f) / 210.0f;
-        rect_grad(bx0 * kx, y0 * ky, (1030.0f - bx0) * kx, (y1 - y0) * ky, C(k0, 201.0f / 255.0f * k0, 48.0f / 255.0f * k0, 1), C(k1, 201.0f / 255.0f * k1, 48.0f / 255.0f * k1, 1));
+        float y0 = k88 ? 140.0f : 124.0f, y1 = k88 ? 290.0f : 257.0f, ya = k88 ? 52.0f : 70.0f, hh = k88 ? 254.0f : 210.0f, dk = k88 ? 0.08f : 0.07f, ga = k88 ? 196.0f : 201.0f, ba = k88 ? 44.0f : 48.0f;
+        float k0 = 1.0f - dk * (y0 - ya) / hh, k1 = 1.0f - dk * (y1 - ya) / hh;
+        rect_grad(bx0 * kx, y0 * ky, (bx1 - bx0) * kx, (y1 - y0) * ky, C(k0, ga / 255.0f * k0, ba / 255.0f * k0, 1), C(k1, ga / 255.0f * k1, ba / 255.0f * k1, 1));
     }
     for (int c = 0; c < 16; c++) for (int k = 0; k < 16; k++) {
-        float x = bx0 + c * cw, yy = 252.0f - k * pitch;
+        float x = bx0 + c * cw, yy = ybot - k * pitch;
         int lit = k == 0 || k <= bar[c] || k == mark[c];
-        rect((x + 2) * kx, (yy - 5.4f) * ky, (cw - 6) * kx, 5.4f * ky + 0.5f, lit ? on : off);
+        rect((x + 2) * kx, (yy - rowh) * ky, (cw - 6) * kx, rowh * ky + 0.5f, lit ? on : off);
     }
     flush();
     gfx_target_end(g->lcd);
@@ -2207,7 +2235,7 @@ static void draw_chip_k(int k, float x, float y, float h, float beat) {
             if (g->ready) xr_card(chip_swing ? 1 : 0, g->mesh[0], g->mesh[1], g->lcd ? g->lcd : g->tex, g->mesh[2], g->btex, qx + qw / 2, qy + qh / 2, qw,
                                   chip_swing ? C3_SWING_AMP * sinf(c3_swing_t * 1.1f) : c3_ang, cm->tilt > 0 ? cm->tilt : 0.17f, cm->fit > 0 ? cm->fit : 0.95f);
         }
-        else if (chip_swing) tex_quad(c3_texture_swing(k - 1), qx, qy, qw, qh, C(b, b, b, 1));
+        else if (chip_swing) tex_quad(c3_texture_swing(k - 1), qx, qy, qw, qh * c3_info_stretch(k - 1), C(b, b, b, 1));
         else {                                            /* the header card: a larger picture around the same card, drawn later on top of everything (chip_top_flush) */
             c3_top.tex = c3_texture(k - 1); c3_top.b = b; c3_top.ox = GFX_OX; c3_top.oy = GFX_OY;
             c3_top.x = qx - qw * (C3_OVER - 1) / 2; c3_top.y = qy - qh * (C3_OVER - 1) / 2; c3_top.w = qw * C3_OVER; c3_top.h = qh * C3_OVER;
@@ -4040,7 +4068,7 @@ static void draw_ui(double t) {
             if (bend > tl) tl = bend;
             float x0 = 0.5f * (tl + tr) - chw / 2;
             if (x0 < tl + 8) x0 = tl + 8;
-            { static const float lift[9] = { 0.0f, 0.05f, 0.03f, 0.08f, 0.07f, 0.0f, 0.0f, 0.0f, 0.05f }; draw_chips(x0, hy + 7 - lift[chip_kind()] * chh, chh); }   /* the card model sits low in its texture: lifted so it stays inside the box with room above */
+            { static const float lift[10] = { 0.0f, 0.05f, 0.03f, 0.08f, 0.07f, 0.0f, 0.0f, 0.0f, 0.05f, 0.0f }; draw_chips(x0, hy + 7 - lift[chip_kind()] * chh, chh); }   /* the card model sits low in its texture: lifted so it stays inside the box with room above */
         }
     }
 
@@ -4344,7 +4372,7 @@ static void draw_ui_portrait(float W, float H) {
                 if (cx > tl) tl = cx;
                 if (tr - tl >= 40) { x0 = 0.5f * (tl + tr) - chw / 2; if (x0 < tl + 4) x0 = tl + 4; }   /* centred between the title and the time; on a phone it may reach into the time, not into the title */
                 else if (x0 < cx + 6) x0 = cx + 6;                                          /* a very long title: lower right, may cover part of the time */
-                if (chw > 0 && x0 + chw <= M + aw - 6) { static const float lift[9] = { 0.0f, 0.05f, 0.03f, 0.08f, 0.07f, 0.0f, 0.0f, 0.0f, 0.05f };               /* the same lift per model as in the landscape header */
+                if (chw > 0 && x0 + chw <= M + aw - 6) { static const float lift[10] = { 0.0f, 0.05f, 0.03f, 0.08f, 0.07f, 0.0f, 0.0f, 0.0f, 0.05f, 0.0f };               /* the same lift per model as in the landscape header */
                     draw_chips(x0, chip_kind() == 0 ? hy + hh / 2 - chh / 2 : hy + (hh - chh) / 2 - lift[chip_kind()] * chh, chh); }   /* centred in the title card at every width */
             }
         }
@@ -4987,7 +5015,7 @@ static void cover_frames_dump(int dw, int dh, int kind, int n, const char *dir) 
         col acc = C(0.20f, 0.45f, 0.90f, 1);
         rect_grad(0, 0, 600, 600, mix(BG0, acc, 0.32f), BG0);
         set_additive(1); blob(300, 150, 150, alpha(acc, 0.50f)); set_additive(0);
-        float asp = c3_box_aspect(kind - 1), chh = fminf(270.0f, 560.0f / asp), cw = chh * asp;       /* the top half of the cover (300 px): the card; the lower half holds the information of the Info page */
+        float asp = c3_swing_aspect(kind - 1), chh = fminf(270.0f, 560.0f / asp), cw = chh * asp;       /* the top half of the cover (300 px): the card; the lower half holds the information of the Info page */
         tex_quad(c3_texture_swing(kind - 1), (600 - cw) / 2, 150 - chh / 2, cw, chh, C(1, 1, 1, 1));
         flush();
         gfx_read_pixels(600, 600, fb);
@@ -5119,8 +5147,8 @@ static void cover_render(int dw, int dh) {
     const float cyc = 190.0f;
     set_additive(1); blob(300, cyc, 150, alpha(acc, 0.50f)); set_additive(0);
     if (kind > 0) {
-        float cw = 500, chh = cw / c3_box_aspect(kind - 1);
-        if (chh > 230) { chh = 230; cw = chh * c3_box_aspect(kind - 1); }
+        float cw = 500, chh = cw / c3_swing_aspect(kind - 1);
+        if (chh > 230) { chh = 230; cw = chh * c3_swing_aspect(kind - 1); }
         tex_quad(c3_texture_swing(kind - 1), (COVER_PX - cw) / 2, cyc - chh / 2, cw, chh, C(1, 1, 1, 1));
     }
     float ty = 346;
@@ -5256,8 +5284,8 @@ static void info_open(int idx) {
 
 /* ---- the Info page, one of the views: the sound card (swinging) on the left, title, tracker, format, voices and the technical details of the file on the right ---- */
 static const char *best_played_on(int kind) {            /* the hardware the module sounds best on: the sound card shown on the left (chip_kind_of) */
-    static const char *const best[9] = { "COMMODORE AMIGA", "GRAVIS ULTRASOUND (FORTE GF1)", "GRAVIS ULTRASOUND PnP (AMD INTERWAVE)", "TERRATEC EWS 64", "ADLIB GOLD 1000", "COMMODORE AMIGA", "ROLAND SOUND CANVAS", "ROLAND MT-32", "SOUND BLASTER AWE32" };
-    return best[kind >= 0 && kind < 9 ? kind : 1];
+    static const char *const best[10] = { "COMMODORE AMIGA", "GRAVIS ULTRASOUND (FORTE GF1)", "GRAVIS ULTRASOUND PnP (AMD INTERWAVE)", "TERRATEC EWS 64", "ADLIB GOLD 1000", "COMMODORE AMIGA", "ROLAND SOUND CANVAS", "ROLAND MT-32", "SOUND BLASTER AWE32", "ROLAND SC-88" };
+    return best[kind >= 0 && kind < 10 ? kind : 1];
 }
 static void draw_info_tv(float x, float y, float w, float h) {
     card(x, y, w, h, 0);
@@ -5281,8 +5309,8 @@ static void draw_info_tv(float x, float y, float w, float h) {
     float chh = fminf(boxh / 1.12f, 400.0f), cw = chips_width_k(ikind, chh);
     if (cw > boxw - 24) { chh *= (boxw - 24) / cw; cw = boxw - 24; }
     /* every card is centred by what is visible: where the drawn picture sits inside its box differs by kind (measured: the vertical centre of the picture as a fraction of the height, from the top of the box) */
-    static const float vcen[9] = { 0.50f, 0.625f, 0.615f, 0.618f, 0.608f, 0.628f, 0.636f, 0.625f, 0.628f };
-    float vc = ikind >= 0 && ikind < 9 ? vcen[ikind] : 0.56f;
+    static const float vcen[10] = { 0.50f, 0.625f, 0.615f, 0.618f, 0.608f, 0.628f, 0.636f, 0.625f, 0.628f, 0.628f };
+    float vc = ikind >= 0 && ikind < 10 ? vcen[ikind] : 0.56f;
     chip_swing = 1; draw_chip_k(ikind, x + (boxw - cw) / 2 + 8, y + top + boxh / 2 - vc * chh, chh, 0.0f); chip_swing = 0;
     float rx = narrow ? x + 18 : x + boxw + 12, rw = narrow ? w - 36 : w - boxw - 12 - 28;
     float k = fminf(h / 330.0f, 1.45f); if (k < 0.8f) k = 0.8f;

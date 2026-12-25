@@ -1,0 +1,34 @@
+newmtl sc_front
+Ka 1 1 1
+Kd 1 1 1
+Ks 0.10 0.10 0.10
+Ns 30
+map_Kd sc88-front.png
+newmtl case_top
+Kd 0.13 0.13 0.145
+Ks 0.08 0.08 0.08
+newmtl case_side
+Kd 0.12 0.12 0.135
+newmtl case_rear
+Kd 0.11 0.11 0.125
+newmtl btn_black
+Kd 0.05 0.05 0.055
+Ks 0.20 0.20 0.20
+Ns 40
+newmtl btn_lit
+Kd 0.95 0.36 0.17
+Ks 0.30 0.30 0.30
+Ns 40
+newmtl knob_black
+Kd 0.04 0.04 0.045
+Ks 0.30 0.30 0.30
+Ns 60
+newmtl knob_dark
+Kd 0.08 0.08 0.09
+Ks 0.15 0.15 0.15
+newmtl knob_mark
+Kd 0.85 0.85 0.88
+newmtl metal
+Kd 0.72 0.72 0.74
+Ks 0.80 0.80 0.80
+Ns 120
