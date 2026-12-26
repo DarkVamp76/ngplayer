@@ -2161,12 +2161,20 @@ static void module_bars_update(void) {
 #endif
 }
 #include "lcd_font.h"
+/* a title that says nothing ("untitled", "Untitled 2", "no title", "unnamed", "new song"): it is not shown, the label of the list (a favorite's own name, else the file name) is */
+static const char *real_title(const char *t) {
+    if (!t) return "";
+    while (*t == ' ') t++;
+    static const char *const bad[] = { "untitled", "no title", "notitle", "unnamed", "noname", "new song", "new file", "nameless", NULL };
+    for (int i = 0; bad[i]; i++) if (!strncasecmp(t, bad[i], strlen(bad[i]))) { const char *r = t + strlen(bad[i]); while (*r == ' ' || (*r >= '0' && *r <= '9') || *r == '_' || *r == '-') r++; if (!*r) return ""; }
+    return t;
+}
 static void module_lcd_update(void) {
 #if NG_MIDI
     if (!g_song || !song_is_midi(g_song) || chip_kind() != 7) return;
     const int mi = 6; c3_setup(mi);
     C3Gl *g = &c3gl[mi]; const C3Model *m = &C3M[mi];
-    char t[160]; const char *tt = song_midi_lcd(g_song); if (!tt[0]) tt = song_title(g_song);              /* the text the file sends to the display of the device, else the title */
+    char t[160]; const char *tt = real_title(song_midi_lcd(g_song)); if (!tt[0]) tt = real_title(song_title(g_song));              /* the text the file sends to the display of the device, else the title */
     snprintf(t, sizeof t, "%s", tt[0] ? tt : (cur >= 0 && cur < npl ? pl[cur].label : "MT-32"));
     enum { cols = 20 }; int n = (int)strlen(t);
     char vis[cols + 1];                                                                               /* what the 20 cells show: the title, centred; a longer one is replaced by "ngPlayer is cool" */
@@ -4018,7 +4026,7 @@ static void draw_ui(double t) {
     {
         char title[160], sub[200];
         if (g_song) {
-            const char *tt = song_title(g_song);
+            const char *tt = real_title(song_title(g_song));
             snprintf(title, sizeof title, "%s", tt[0] ? tt : (cur >= 0 ? pl[cur].label : ""));
             header_sub(sub, sizeof sub);
         } else {
@@ -4306,7 +4314,7 @@ static void draw_ui_portrait(float W, float H) {
     {
         char title[160], sub[200];
         if (g_song) {
-            const char *tt = song_title(g_song);
+            const char *tt = real_title(song_title(g_song));
             snprintf(title, sizeof title, "%s", tt[0] ? tt : (cur >= 0 ? pl[cur].label : ""));
             header_sub(sub, sizeof sub);
         } else {
@@ -5294,7 +5302,7 @@ static void draw_info_tv(float x, float y, float w, float h) {
     if (!g_song) { text(x + 24, y + h / 2 - 8, 16, DIM, "no module"); return; }
     if (isong != g_song || icur != cur) {
         isong = g_song; icur = cur; song_info(g_song, &isi);
-        snprintf(ilabel, sizeof ilabel, "%s", isi.title[0] ? isi.title : (cur >= 0 ? pl[cur].label : ""));
+        snprintf(ilabel, sizeof ilabel, "%s", real_title(isi.title)[0] ? real_title(isi.title) : (cur >= 0 ? pl[cur].label : ""));
     }
     ikind = chip_kind();                                                    /* (every frame: the output can change what the file is meant for) */
     { const char *tc = getenv("NGPLAYER_TEST_CHIP"); if (tc) ikind = atoi(tc); }          /* test hook: another card kind (0 = Paula strip, 1 .. 5 the 3D cards) */
