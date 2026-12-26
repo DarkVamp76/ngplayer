@@ -2068,12 +2068,13 @@ static int module_in_name(const char *t) {
     char n[600]; size_t k = 0;
     for (; t && *t && k + 1 < sizeof n; t++) if (isalnum((unsigned char)*t)) n[k++] = (char)tolower((unsigned char)*t);
     n[k] = 0;
-    const char *m = strstr(n, "mt32"), *a = strstr(n, "sc88"), *b = strstr(n, "sc55"), *c = strstr(n, "sc155");
+    const char *m = strstr(n, "mt32"), *y = strstr(n, "mu80"), *a = strstr(n, "sc88"), *b = strstr(n, "sc55"), *c = strstr(n, "sc155");
     if (!b || (c && c < b)) b = c;
     const char *best = NULL; int r = 0;
     if (m) { best = m; r = 1; }
     if (b && (!best || b < best)) { best = b; r = 2; }
     if (a && (!best || a < best)) { best = a; r = 3; }
+    if (y && (!best || y < best)) { best = y; r = 4; }
     return r;
 }
 static const char *ml_get(const char *key);
@@ -2099,6 +2100,7 @@ static int module_hint(void) {                       /* the module the file is m
         cr = module_port_in_use();
         if (!cr && cur >= 0 && cur < npl) { cr = module_in_name(pl[cur].label); if (!cr) cr = module_in_name(pl[cur].path); }
         if (!cr) cr = module_in_name(song_title(g_song));
+        if (!cr && song_midi_xg(g_song)) cr = 4;             /* the file sends XG System On (Yamaha): the MU80 (a single XG effect message in a GM file does not count) */
         if (!cr && song_midi_sc88(g_song)) cr = 3;           /* nothing named: the file itself sends SC-88 only GS messages (measured: 17 of 28 SC-88 demo files, none of the 13 SC-55 demos) */
     }
     return cr;
@@ -2110,6 +2112,7 @@ static int chip_kind(void) {
     int h = g_song ? module_hint() : 0;
     if (h == 1) return 7;                                /* MT-32 */
     if (h == 3) return 9;                                /* SC-88 */
+    if (h == 4) return 10;                               /* MU80 */
     if (h == 2) return 6;                                /* SC-55 */
     return chip_kind_song(g_song);
 }
@@ -2117,50 +2120,110 @@ static int chip_kind(void) {
 /* The display of the MT-32 module: the title of the MIDI file in its 2 x 20 character LCD. The front picture of the module (the baked panel with an empty green display) is drawn into a render
  * target and the characters on top of it, in the cells of a character LCD; the 3D card uses that target as its front picture instead of the baked one. Done again when the title changes. */
 /* the Sound Canvas style module: the 16 channel bar graph of its display runs with the real levels of the MIDI channels (the rest of the front is the baked picture) */
+#include "lcd_font.h"
+/* a text in the dot matrix of the display of the MU80 module (the font of the MT-32 module, 5 x 9 dots), pw = the pitch of the dots in texture pixels */
+static void lcd_dots(float x, float y, float pw, const char *s, col c) {
+    for (int i = 0; s[i]; i++) {
+        int ci = (unsigned char)s[i]; if (ci < 32 || ci > 126) ci = '?';
+        const unsigned char *g = lcd_font[ci - 32];
+        for (int r = 0; r < 9; r++) for (int k = 0; k < 5; k++) if ((g[r] >> (4 - k)) & 1) rect(x + (i * 6 + k) * pw, y + r * pw, pw * 0.88f, pw * 0.88f, c);
+    }
+}
+static void lcd_dot(float x, float y, float r, col c) { rrect(x - r, y - r, 2 * r, 2 * r, r, c); }
+/* a name of a General MIDI instrument in 8 characters: the words are put together; while that is too long the first word is dropped, the rest is cut ("Acoustic Grand Piano" -> "Piano") */
+static void short_inst(const char *n, char out[9]) {
+    char w[8][32]; int nw = 0; const char *p = n;
+    while (*p && nw < 8) {
+        while (*p == ' ') p++;
+        int l = 0; while (*p && *p != ' ' && l < 31) { if (*p != '(' && *p != ')') w[nw][l++] = *p; p++; }
+        if (l) { w[nw][l] = 0; nw++; }
+    }
+    int f = 0; while (f < nw - 1) { int tot = 0; for (int i = f; i < nw; i++) tot += (int)strlen(w[i]); if (tot <= 8) break; f++; }
+    out[0] = 0; for (int i = f; i < nw; i++) { if (strlen(out) + strlen(w[i]) > 8) { strncat(out, w[i], 8 - strlen(out)); break; } strcat(out, w[i]); }
+}
 static void module_bars_update(void) {
 #if NG_MIDI
     const int kind = chip_kind();
-    if (!g_song || !song_is_midi(g_song) || (kind != 6 && kind != 9)) return;
-    const int mi = kind - 1, k88 = kind == 9; c3_setup(mi);
+    if (!g_song || !song_is_midi(g_song) || (kind != 6 && kind != 9 && kind != 10)) return;
+    const int mi = kind - 1, k88 = kind == 9, kn = kind == 10; c3_setup(mi);
     C3Gl *g = &c3gl[mi]; const C3Model *m = &C3M[mi];
     /* the bar of a part follows the level of the sound it makes (the peak of its dry signal, dB), like the display of the real module: rows = 15.0 + 0.52 * dB of the 15 rows above the bottom row
      * (first fit 13.0: the measured heights were too low, raised after a check by eye), fitted on two videos of an SC-155 (Doom 2 songs: Barrels 'o' Fun and ENTRYWAY, 12 parts, residual 1.5 rows).
      * Like the real display: 16 rows, the bottom one always lit, and a single peak segment above the bar that stays for 0.7 s and then falls about 2 rows a second (measured on the same videos). */
     static float pk[16], hold[16]; static int bar_shown[16], mark_shown[16], have;
     float dt = (float)g_dt; if (dt > 0.1f) dt = 0.1f;
-    int bar[16], mark[16];
+    int bar[16], mark[16]; static float lvl[16], sv[5]; static int sel, prev[12], have_sv;
+    SongMidiChan sc[16];
     for (int c = 0; c < 16; c++) {
-        SongMidiChan mc; song_midi_chan(g_song, c, &mc);
+        SongMidiChan mc; song_midi_chan(g_song, c, &mc); sc[c] = mc;
         float rf = mc.out > 1e-4f ? 15.0f + 0.52f * 20.0f * log10f(mc.out) : 0.0f; rf = rf < 0 ? 0 : rf > 15 ? 15 : rf;
         if (rf >= pk[c]) { pk[c] = rf; hold[c] = 0.7f; } else if (hold[c] > 0) hold[c] -= dt; else pk[c] -= 2.0f * dt;
         if (pk[c] < rf) pk[c] = rf;
-        bar[c] = (int)(rf + 0.5f); int mk = (int)(pk[c] + 0.5f); mark[c] = mk > bar[c] ? mk : 0;
+        lvl[c] = rf; bar[c] = (int)(rf + 0.5f); int mk = (int)(pk[c] + 0.5f); mark[c] = mk > bar[c] ? mk : 0;
     }
-    if (g->lcd && have && !memcmp(bar_shown, bar, sizeof bar) && !memcmp(mark_shown, mark, sizeof mark)) return;
+    int st[12] = {0};
+    if (kn) {   /* the part the display of the MU80 shows: the one that is the loudest now (the shown one stays until another is clearly louder) */
+        static float dwell; dwell += dt; int best = sel; if (dwell > 1.0f) for (int c = 0; c < 16; c++) if (sc[c].used && lvl[c] > lvl[best] + 3.0f) best = c;
+        if (best != sel) dwell = 0;
+        if (!sc[sel].used) for (int c = 0; c < 16; c++) if (sc[c].used) { best = c; break; }
+        sel = best; const SongMidiChan *q = &sc[sel];
+        const float tg[5] = { (float)q->volume, (float)q->expr, (float)q->pan, (float)q->reverb, (float)q->chorus };      /* volume, expression, pan and the sends glide to their values (about 0.15 s) instead of jumping */
+        const float ak = 1.0f - expf(-dt / 0.15f);
+        for (int i = 0; i < 5; i++) sv[i] = !have_sv ? tg[i] : sv[i] + (tg[i] - sv[i]) * ak;
+        have_sv = 1;
+        st[0] = sel; st[1] = q->program; st[2] = q->bank; st[3] = q->drum; st[4] = (int)(sv[0] + 0.5f); st[5] = (int)(sv[1] + 0.5f); st[6] = (int)(sv[2] + 0.5f); st[7] = (int)(sv[3] + 0.5f); st[8] = (int)(sv[4] + 0.5f); st[9] = q->used;
+    }
+    if (g->lcd && have && !memcmp(bar_shown, bar, sizeof bar) && !memcmp(mark_shown, mark, sizeof mark) && !memcmp(st, prev, sizeof st)) return;
     if (!g->lcd) g->lcd = gfx_tex_create(m->tw, m->th, GFX_RGBA8, NULL, GFX_MIPS | GFX_TARGET);
     if (!g->lcd || !gfx_target_begin(g->lcd, 0, 0, 0, 1)) return;
     gfx_set_params((float)m->tw, (float)m->th, 1.0f); gfx_set_texture(fonttex);
     set_additive(0);
     tex_quad(g->tex, 0, 0, (float)m->tw, (float)m->th, C(1, 1, 1, 1));                              /* the baked front */
-    const float kx = (float)m->tw / (k88 ? 1860.0f : 1744.0f), ky = (float)m->th / (k88 ? 540.0f : 352.0f);                              /* the bar graph of tools/make_module_panel.py (1744 x 352): x 668 .. 1030, its bottom row at 252 */
-    const float bx0 = 668.0f, bx1 = k88 ? 1100.0f : 1030.0f, cw = (bx1 - bx0) / 16.0f, pitch = k88 ? 8.4f : 7.8f, ybot = k88 ? 280.0f : 252.0f, rowh = k88 ? 6.0f : 5.4f;      /* (tools/make_sc88_panel.py: 1860 x 540) */
-    const col on = k88 ? C(66 / 255.0f, 36 / 255.0f, 4 / 255.0f, 1) : C(64 / 255.0f, 36 / 255.0f, 4 / 255.0f, 1), off = k88 ? C(244 / 255.0f, 184 / 255.0f, 36 / 255.0f, 1) : C(244 / 255.0f, 186 / 255.0f, 38 / 255.0f, 1);
-    {   /* the amber of the display over the 14 rows of the baked picture (the same lamp gradient), then 16 rows */
+    const float kx = (float)m->tw / (kn ? 2040.0f : k88 ? 1860.0f : 1744.0f), ky = (float)m->th / (kn ? 800.0f : k88 ? 540.0f : 352.0f);                              /* the bar graph of tools/make_module_panel.py (1744 x 352): x 668 .. 1030, its bottom row at 252 */
+    const float bx0 = kn ? 531.0f : 668.0f, bx1 = kn ? 931.0f : k88 ? 1100.0f : 1030.0f, cw = (bx1 - bx0) / 16.0f, pitch = kn ? 10.0f : k88 ? 8.4f : 7.8f, ybot = kn ? 206.0f : k88 ? 280.0f : 252.0f, rowh = kn ? 7.0f : k88 ? 6.0f : 5.4f;      /* (tools/make_sc88_panel.py: 1860 x 540, tools/make_mu80_panel.py: 2040 x 800) */
+    const int rows = kn ? 12 : 16;
+    const col on = kn ? C(20 / 255.0f, 54 / 255.0f, 12 / 255.0f, 1) : k88 ? C(66 / 255.0f, 36 / 255.0f, 4 / 255.0f, 1) : C(64 / 255.0f, 36 / 255.0f, 4 / 255.0f, 1), off = kn ? C(96 / 255.0f, 176 / 255.0f, 30 / 255.0f, 1) : k88 ? C(244 / 255.0f, 184 / 255.0f, 36 / 255.0f, 1) : C(244 / 255.0f, 186 / 255.0f, 38 / 255.0f, 1);
+    if (kn) {   /* the green of the display under the 12 rows of the bars (the backlight is a little darker at the top) */
+        rect_grad(bx0 * kx, 80.0f * ky, (bx1 - bx0) * kx, 127.0f * ky, C(0.92f * 116 / 255.0f, 0.92f * 206 / 255.0f, 0.92f * 34 / 255.0f, 1), C(0.995f * 116 / 255.0f, 0.995f * 206 / 255.0f, 0.995f * 34 / 255.0f, 1));
+    } else {   /* the amber of the display over the 14 rows of the baked picture (the same lamp gradient), then 16 rows */
         float y0 = k88 ? 140.0f : 124.0f, y1 = k88 ? 290.0f : 257.0f, ya = k88 ? 52.0f : 70.0f, hh = k88 ? 254.0f : 210.0f, dk = k88 ? 0.08f : 0.07f, ga = k88 ? 196.0f : 201.0f, ba = k88 ? 44.0f : 48.0f;
         float k0 = 1.0f - dk * (y0 - ya) / hh, k1 = 1.0f - dk * (y1 - ya) / hh;
         rect_grad(bx0 * kx, y0 * ky, (bx1 - bx0) * kx, (y1 - y0) * ky, C(k0, ga / 255.0f * k0, ba / 255.0f * k0, 1), C(k1, ga / 255.0f * k1, ba / 255.0f * k1, 1));
     }
-    for (int c = 0; c < 16; c++) for (int k = 0; k < 16; k++) {
+    for (int c = 0; c < 16; c++) for (int k = 0; k < rows; k++) {
         float x = bx0 + c * cw, yy = ybot - k * pitch;
-        int lit = k == 0 || k <= bar[c] || k == mark[c];
+        const int b = kn ? (bar[c] * 11 + 7) / 15 : bar[c], mk = kn ? (mark[c] * 11 + 7) / 15 : mark[c];
+        int lit = k == 0 || k <= b || k == mk;
         rect((x + 2) * kx, (yy - rowh) * ky, (cw - 6) * kx, rowh * ky + 0.5f, lit ? on : off);
+    }
+    if (kn) {   /* the live texts and symbols of the display (tools/make_mu80_panel.py leaves them out) */
+        const SongMidiChan *q = &sc[sel]; const col ink = on;
+        char nm[9], b[32]; short_inst(midi_gm_name(q->program, q->drum), nm);
+        if (q->used) {
+            lcd_dots(952.0f * kx, 88.0f * ky, 8.0f * kx, nm, ink);
+            snprintf(b, sizeof b, "%03d>%03d", q->bank & 127, q->program + 1); lcd_dots(952.0f * kx, 172.0f * ky, 6.2f * kx, b, ink);
+            snprintf(b, sizeof b, "%02d", sel + 1); lcd_dots(536.0f * kx, 258.0f * ky, 5.4f * kx, b, ink);
+            snprintf(b, sizeof b, "A%02d", sel + 1); lcd_dots(632.0f * kx, 258.0f * ky, 5.4f * kx, b, ink);
+            for (int v = 0; v < 2; v++) for (int i = 0; i < 5; i++) {      /* the level bars of volume and expression */
+                float val = v ? sv[1] : sv[0]; col cc = i < (int)(val * 5 / 127 + 0.5f) ? ink : off;
+                rect((900 + v * 60 + i * 9) * kx, (266 + (4 - i) * 3) * ky, 5 * kx, (46 - (4 - i) * 3) * ky, cc);
+            }
+            const float pcx = 1059.0f, pcy = 289.0f, pa = (sv[2] - 64) / 64.0f * 2.35f;      /* the pan knob: a ring and a pointer (up = centre, 135 degrees to each side) */
+            for (int i = 0; i < 28; i++) { float a = i * 6.2832f / 28; lcd_dot((pcx + 22 * cosf(a)) * kx, (pcy + 22 * sinf(a)) * ky, 2.4f * kx, ink); }
+            for (int i = 0; i <= 5; i++) lcd_dot((pcx + sinf(pa) * i * 3.4f) * kx, (pcy - cosf(pa) * i * 3.4f) * ky, 2.6f * kx, ink);
+            const float fv[3] = { sv[3], sv[4], 0 };
+            for (int f = 0; f < 3; f++) for (int j = 0; j < 3; j++) {         /* the send fans: REV, CHO, VAR (no data for the variation) */
+                const int lit = j < (int)(fv[f] * 3 / 127 + 0.9f); const float x0 = 1100.0f + f * 46.0f, cy = 276.0f + (2 - j) * 8.0f + 16.0f;
+                for (int i = 0; i < 12; i++) { float a = (215.0f + i * 110.0f / 11.0f) * 0.017453f; lcd_dot((x0 + 19 + 19 * cosf(a)) * kx, (cy + 16 * sinf(a)) * ky, 2.1f * kx, lit ? ink : off); }
+            }
+        }
     }
     flush();
     gfx_target_end(g->lcd);
+    memcpy(prev, st, sizeof st);
     memcpy(bar_shown, bar, sizeof bar); memcpy(mark_shown, mark, sizeof mark); have = 1;
 #endif
 }
-#include "lcd_font.h"
 /* a title that says nothing ("untitled", "Untitled 2", "no title", "unnamed", "new song"): it is not shown, the label of the list (a favorite's own name, else the file name) is */
 static const char *real_title(const char *t) {
     if (!t) return "";
@@ -4081,7 +4144,7 @@ static void draw_ui(double t) {
             if (bend > tl) tl = bend;
             float x0 = 0.5f * (tl + tr) - chw / 2;
             if (x0 < tl + 8) x0 = tl + 8;
-            { static const float lift[10] = { 0.0f, 0.05f, 0.03f, 0.08f, 0.07f, 0.0f, 0.0f, 0.0f, 0.05f, 0.0f }; draw_chips(x0, hy + 7 - lift[chip_kind()] * chh, chh); }   /* the card model sits low in its texture: lifted so it stays inside the box with room above */
+            { static const float lift[11] = { 0.0f, 0.05f, 0.03f, 0.08f, 0.07f, 0.0f, 0.0f, 0.0f, 0.05f, 0.0f, 0.0f }; draw_chips(x0, hy + 7 - lift[chip_kind()] * chh, chh); }   /* the card model sits low in its texture: lifted so it stays inside the box with room above */
         }
     }
 
@@ -4385,7 +4448,7 @@ static void draw_ui_portrait(float W, float H) {
                 if (cx > tl) tl = cx;
                 if (tr - tl >= 40) { x0 = 0.5f * (tl + tr) - chw / 2; if (x0 < tl + 4) x0 = tl + 4; }   /* centred between the title and the time; on a phone it may reach into the time, not into the title */
                 else if (x0 < cx + 6) x0 = cx + 6;                                          /* a very long title: lower right, may cover part of the time */
-                if (chw > 0 && x0 + chw <= M + aw - 6) { static const float lift[10] = { 0.0f, 0.05f, 0.03f, 0.08f, 0.07f, 0.0f, 0.0f, 0.0f, 0.05f, 0.0f };               /* the same lift per model as in the landscape header */
+                if (chw > 0 && x0 + chw <= M + aw - 6) { static const float lift[11] = { 0.0f, 0.05f, 0.03f, 0.08f, 0.07f, 0.0f, 0.0f, 0.0f, 0.05f, 0.0f, 0.0f };               /* the same lift per model as in the landscape header */
                     draw_chips(x0, chip_kind() == 0 ? hy + hh / 2 - chh / 2 : hy + (hh - chh) / 2 - lift[chip_kind()] * chh, chh); }   /* centred in the title card at every width */
             }
         }
@@ -5297,8 +5360,8 @@ static void info_open(int idx) {
 
 /* ---- the Info page, one of the views: the sound card (swinging) on the left, title, tracker, format, voices and the technical details of the file on the right ---- */
 static const char *best_played_on(int kind) {            /* the hardware the module sounds best on: the sound card shown on the left (chip_kind_of) */
-    static const char *const best[10] = { "COMMODORE AMIGA", "GRAVIS ULTRASOUND (FORTE GF1)", "GRAVIS ULTRASOUND PnP (AMD INTERWAVE)", "TERRATEC EWS 64", "ADLIB GOLD 1000", "COMMODORE AMIGA", "ROLAND SOUND CANVAS", "ROLAND MT-32", "SOUND BLASTER AWE32", "ROLAND SC-88" };
-    return best[kind >= 0 && kind < 10 ? kind : 1];
+    static const char *const best[11] = { "COMMODORE AMIGA", "GRAVIS ULTRASOUND (FORTE GF1)", "GRAVIS ULTRASOUND PnP (AMD INTERWAVE)", "TERRATEC EWS 64", "ADLIB GOLD 1000", "COMMODORE AMIGA", "ROLAND SOUND CANVAS", "ROLAND MT-32", "SOUND BLASTER AWE32", "ROLAND SC-88", "YAMAHA MU80" };
+    return best[kind >= 0 && kind < 11 ? kind : 1];
 }
 static void draw_info_tv(float x, float y, float w, float h) {
     card(x, y, w, h, 0);
@@ -5322,8 +5385,8 @@ static void draw_info_tv(float x, float y, float w, float h) {
     float chh = fminf(boxh / 1.12f, 400.0f), cw = chips_width_k(ikind, chh);
     if (cw > boxw - 24) { chh *= (boxw - 24) / cw; cw = boxw - 24; }
     /* every card is centred by what is visible: where the drawn picture sits inside its box differs by kind (measured: the vertical centre of the picture as a fraction of the height, from the top of the box) */
-    static const float vcen[10] = { 0.50f, 0.625f, 0.615f, 0.618f, 0.608f, 0.628f, 0.636f, 0.625f, 0.628f, 0.628f };
-    float vc = ikind >= 0 && ikind < 10 ? vcen[ikind] : 0.56f;
+    static const float vcen[11] = { 0.50f, 0.625f, 0.615f, 0.618f, 0.608f, 0.628f, 0.636f, 0.625f, 0.628f, 0.628f, 0.628f };
+    float vc = ikind >= 0 && ikind < 11 ? vcen[ikind] : 0.56f;
     chip_swing = 1; draw_chip_k(ikind, x + (boxw - cw) / 2 + 8, y + top + boxh / 2 - vc * chh, chh, 0.0f); chip_swing = 0;
     float rx = narrow ? x + 18 : x + boxw + 12, rw = narrow ? w - 36 : w - boxw - 12 - 28;
     float k = fminf(h / 330.0f, 1.45f); if (k < 0.8f) k = 0.8f;

@@ -109,6 +109,7 @@ struct Midi {
     double length;
     MidiInfo info;
     int notes_ch[NCH];
+    int sx_xgon;                                                         /* Yamaha XG System On (43 1n 4C 00 00 7E 00): a file written for XG; a single XG effect message (Sierra GM files) is not that */
     int sx_sc88;                                                         /* GS messages only the SC-88 generation sends: the mode set (00 00 7F) and the part parameters 40 4x (found in the SC-88 demo files, not in the SC-55 ones) */
     int sx_mt32, sx_gs, sx_xg, sx_gm, sx_gm2;                            /* SysEx messages of each kind found in the file (what the file was written for) */
     char lcd[24];
@@ -368,7 +369,7 @@ static void sysex_note(Midi *m, const uint8_t *d, uint32_t sl) {
         if (d[2] == 0x16 && d[3] == 0x12 && sl >= 10 && d[4] == 0x20 && d[5] == 0 && d[6] == 0 && !m->lcd[0]) textcpy(m->lcd, sizeof m->lcd, d + 7, sl - 9 > 20 ? 20 : sl - 9);        /* the MT-32 display message */
         else if (d[2] == 0x45 && d[3] == 0x12 && sl >= 10 && d[4] == 0x10 && d[5] == 0 && d[6] == 0 && !m->lcd[0]) textcpy(m->lcd, sizeof m->lcd, d + 7, sl - 9 > 23 ? 23 : sl - 9);   /* the Sound Canvas display message */
     } else if (d[0] == 0x7E && d[2] == 0x09) { if (d[3] == 0x01) m->sx_gm++; else if (d[3] == 0x03) m->sx_gm2++; }
-    else if (d[0] == 0x43 && d[2] == 0x4C) m->sx_xg++;
+    else if (d[0] == 0x43 && d[2] == 0x4C) { m->sx_xg++; if (sl >= 7 && d[3] == 0x00 && d[4] == 0x00 && d[5] == 0x7E) m->sx_xgon++; }
 }
 /* a .syx file that belongs to the MIDI file (the same name next to it): its messages come first (the MT-32 and GS setups live there) */
 /* a "syx" file that is a Standard MIDI file (Westwood and Sierra games ship their MT-32 set-up as a sequence of SysEx events): the messages are taken out of the tracks and put one after the other as plain F0 .. F7 bytes */
@@ -795,9 +796,9 @@ double midi_position(const Midi *m) { return (double)m->pos / m->rate; }
 void midi_hint_mt32(Midi *m) { m->sx_mt32++; }
 void midi_info(const Midi *m, MidiInfo *out) {
     *out = m->info; for (int k = 0; k < 3; k++) out->mt_reverb[k] = m->mtrev[k];
-    const char *s = m->sx_mt32 ? "MT-32" : m->sx_gs ? "GS" : m->sx_xg ? "XG" : m->sx_gm2 ? "GM2" : "GM";
+    const char *s = m->sx_mt32 ? "MT-32" : m->sx_gs ? "GS" : (m->sx_xgon || m->sx_xg >= 2) ? "XG" : m->sx_gm2 ? "GM2" : "GM";
     snprintf(out->standard, sizeof out->standard, "%s", s);
-    out->standard_known = m->sx_mt32 || m->sx_gs || m->sx_xg || m->sx_gm2 || m->sx_gm; out->sc88 = m->sx_sc88 > 0;
+    out->standard_known = m->sx_mt32 || m->sx_gs || m->sx_xg || m->sx_gm2 || m->sx_gm; out->sc88 = m->sx_sc88 > 0; out->xgon = m->sx_xgon > 0;
     snprintf(out->lcd, sizeof out->lcd, "%s", m->lcd); snprintf(out->syx, sizeof out->syx, "%s", m->syx_name); out->syx_msgs = m->syx_msgs; out->syx_kept = m->syx_kept;
 }
 void midi_chan_fx(const Midi *m, int c, MidiChanFx *o) {

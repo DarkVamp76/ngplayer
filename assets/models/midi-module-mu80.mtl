@@ -1,0 +1,44 @@
+newmtl mu_front
+Ka 1 1 1
+Kd 1 1 1
+Ks 0.10 0.10 0.10
+Ns 30
+map_Kd mu80-front.png
+newmtl case_top
+Kd 0.15 0.15 0.165
+Ks 0.10 0.10 0.10
+newmtl case_side
+Kd 0.12 0.12 0.135
+newmtl case_rear
+Kd 0.11 0.11 0.125
+newmtl btn_black
+Kd 0.05 0.05 0.055
+Ks 0.20 0.20 0.20
+Ns 40
+newmtl btn_lit
+Kd 0.38 0.86 0.38
+Ks 0.30 0.30 0.30
+Ns 40
+newmtl knob_black
+Kd 0.04 0.04 0.045
+Ks 0.30 0.30 0.30
+Ns 60
+newmtl knob_dark
+Kd 0.08 0.08 0.09
+Ks 0.15 0.15 0.15
+newmtl knob_mark
+Kd 0.85 0.85 0.88
+newmtl metal
+Kd 0.72 0.72 0.74
+Ks 0.80 0.80 0.80
+Ns 120
+newmtl gold
+Kd 0.80 0.63 0.20
+Ks 0.90 0.80 0.40
+Ns 150
+newmtl ad_knob
+Kd 0.045 0.045 0.05
+Ks 0.30 0.30 0.30
+Ns 60
+newmtl ad_mark
+Kd 0.80 0.80 0.83

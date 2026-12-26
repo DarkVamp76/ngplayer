@@ -4,17 +4,18 @@
 #  - the part with the picture (material with map_Kd: the front) is the textured mesh, the picture is scaled to TW x TH (RGB565).
 # usage: python3 tools/bake_module.py > src/module_data.h           (the Sound Canvas style module, assets/models/midi-module.obj + module-front.png)
 #        python3 tools/bake_module.py sc88 > src/module_sc88_data.h (the single-height module, make_sc88_model.py + make_sc88_panel.py first)
+#        python3 tools/bake_module.py mu80 > src/module_mu80_data.h (the MU80 style module, make_mu80_model.py + make_mu80_panel.py first)
 #        python3 tools/bake_module.py mt > src/module_mt_data.h     (the MT-32 style module, midi-module-mt.obj + module-mt-front.png; needs numpy and Pillow)
 import os, sys, numpy as np
 from PIL import Image
 here = os.path.dirname(os.path.abspath(__file__))
 MD = os.path.join(here, '..', 'assets', 'models')
 VARIANT = sys.argv[1] if len(sys.argv) > 1 else ''
-TAG = {'mt': 'MODULEMT', 'sc88': 'MODULESC88'}.get(VARIANT, 'MODULE')
-OBJ = {'mt': 'midi-module-mt', 'sc88': 'midi-module-sc88'}.get(VARIANT, 'midi-module')
-PNG = {'mt': 'module-mt-front.png', 'sc88': 'sc88-front.png'}.get(VARIANT, 'module-front.png')
+TAG = {'mt': 'MODULEMT', 'sc88': 'MODULESC88', 'mu80': 'MODULEMU80'}.get(VARIANT, 'MODULE')
+OBJ = {'mt': 'midi-module-mt', 'sc88': 'midi-module-sc88', 'mu80': 'midi-module-mu80'}.get(VARIANT, 'midi-module')
+PNG = {'mt': 'module-mt-front.png', 'sc88': 'sc88-front.png', 'mu80': 'mu80-front.png'}.get(VARIANT, 'module-front.png')
 Q = 20000.0
-TW, TH = {'mt': (1280, 192), 'sc88': (1280, 372)}.get(VARIANT, (1280, 256))
+TW, TH = {'mt': (1280, 192), 'sc88': (1280, 372), 'mu80': (1152, 452)}.get(VARIANT, (1280, 256))
 def arr(name, ctype, vals, per=16):
     s = 'static const %s %s[%d] = {\n' % (ctype, name, len(vals)); line = []
     for v in vals:
