@@ -9,9 +9,10 @@
 #include "module_data.h"    /* the MIDI sound module: the card of the MIDI files (no MIDI in the iOS / tvOS apps, so no data there) */
 #include "module_mt_data.h" /* the black one: for files written for the MT-32 */
 #include "module_sc88_data.h" /* the single-height one with the two part front (kind 9) */
+#include "module_mu80_data.h" /* the Yamaha style tone generator (kind 10) */
 #endif
 #include "awe32_data.h"       /* the Sound Blaster AWE32: the card (kind 8) of FM in the formats that can also hold samples */
-#define C3_N 9                 /* index = chip kind - 1; in the builds without MIDI the two module slots stay empty */
+#define C3_N 10                /* index = chip kind - 1; in the builds without MIDI the two module slots stay empty */
 
 typedef struct { const int16_t *v; const uint8_t *vc, *pal; const uint16_t *idx; int nv, nt; const int16_t *tv; const uint16_t *tuv, *tidx; int ntt, ntv; const uint16_t *tex; int tw, th; float aspect; const int16_t *bv; const uint16_t *buv, *bidx; int nbv, nbt; const uint8_t *bpal, *bpix; int bw, bh; float tilt, fit; } C3Model;   /* tilt and fit: 0 = the defaults of the sound cards (0.17 rad, 0.95) */
 static const C3Model C3M[C3_N] = {
@@ -28,6 +29,8 @@ static const C3Model C3M[C3_N] = {
     { c3_MODULEMT_v, c3_MODULEMT_vc, c3_MODULEMT_pal, c3_MODULEMT_i, C3_MODULEMT_NV, C3_MODULEMT_NT, c3_MODULEMT_tv, c3_MODULEMT_tuv, c3_MODULEMT_ti, C3_MODULEMT_NTT, C3_MODULEMT_NTV, c3_MODULEMT_tex, C3_MODULEMT_TW, C3_MODULEMT_TH, 2.6f, c3_MODULEMT_bv, c3_MODULEMT_buv, c3_MODULEMT_bi, C3_MODULEMT_NBV, C3_MODULEMT_NBT, c3_MODULEMT_bpal, c3_MODULEMT_bpix, C3_MODULEMT_BW, C3_MODULEMT_BH, 0.50f, 0.62f },
     /* the single-height module with the two part front (kind 9): seen from above like the other one */
     [8] = { c3_MODULESC88_v, c3_MODULESC88_vc, c3_MODULESC88_pal, c3_MODULESC88_i, C3_MODULESC88_NV, C3_MODULESC88_NT, c3_MODULESC88_tv, c3_MODULESC88_tuv, c3_MODULESC88_ti, C3_MODULESC88_NTT, C3_MODULESC88_NTV, c3_MODULESC88_tex, C3_MODULESC88_TW, C3_MODULESC88_TH, 2.0f, c3_MODULESC88_bv, c3_MODULESC88_buv, c3_MODULESC88_bi, C3_MODULESC88_NBV, C3_MODULESC88_NBT, c3_MODULESC88_bpal, c3_MODULESC88_bpix, C3_MODULESC88_BW, C3_MODULESC88_BH, 0.50f, 0.44f },
+    /* the Yamaha style tone generator (kind 10): single height, seen from above like the others; rear picture in the lower half of the texture */
+    [9] = { c3_MODULEMU80_v, c3_MODULEMU80_vc, c3_MODULEMU80_pal, c3_MODULEMU80_i, C3_MODULEMU80_NV, C3_MODULEMU80_NT, c3_MODULEMU80_tv, c3_MODULEMU80_tuv, c3_MODULEMU80_ti, C3_MODULEMU80_NTT, C3_MODULEMU80_NTV, c3_MODULEMU80_tex, C3_MODULEMU80_TW, C3_MODULEMU80_TH, 1.8f, c3_MODULEMU80_bv, c3_MODULEMU80_buv, c3_MODULEMU80_bi, C3_MODULEMU80_NBV, C3_MODULEMU80_NBT, c3_MODULEMU80_bpal, c3_MODULEMU80_bpix, C3_MODULEMU80_BW, C3_MODULEMU80_BH, 0.50f, 0.44f },
 #endif
     [7] = { c3_AWE_v, c3_AWE_vc, c3_AWE_pal, c3_AWE_i, C3_AWE_NV, C3_AWE_NT, c3_AWE_tv, c3_AWE_tuv, c3_AWE_ti, C3_AWE_NTT, C3_AWE_NTV, c3_AWE_tex, C3_AWE_TW, C3_AWE_TH, C3_AWE_ASPECT, c3_AWE_bv, c3_AWE_buv, c3_AWE_bi, C3_AWE_NBV, C3_AWE_NBT, c3_AWE_bpal, c3_AWE_bpix, C3_AWE_BW, C3_AWE_BH },
 };
@@ -39,7 +42,7 @@ static const C3Model C3M[C3_N] = {
 #define C3_OVER 1.4f                                       /* the header card is rendered into a picture this much larger than its box (the card keeps its size): it never meets the edge of the picture and may reach over the border of the header */
 static float c3_box_aspect(int mi) { return C3M[mi].aspect * C3_BOX; }
 
-static int c3_is_module(int mi) { return mi == 5 || mi == 6 || mi == 8; }     /* the module slots: their front is a render target and their knob turns */
+static int c3_is_module(int mi) { return mi == 5 || mi == 6 || mi == 8 || mi == 9; }     /* the module slots: their front is a render target and their knob turns */
 static float c3_info_stretch(int mi) { return c3_is_module(mi) ? 1.12f : 1.0f; }        /* the picture of the Info page is 12 percent higher than the box: room below the wide modules */
 static float c3_swing_aspect(int mi) { return c3_box_aspect(mi) / c3_info_stretch(mi); }
 typedef struct { float x, y, z, u, v; unsigned char r, g, b, a; } C3V;
@@ -143,7 +146,7 @@ static void c3_knob(int mi) {
     gfx_mesh_update_verts(g->mesh[0], g->kv, g->nkv); g->kang = a;
 }
 /* the cards of the MIDI modules are shown larger on the Info page (the picture there is far bigger than the model needs); per module, set by eye on a render */
-static float c3_info_zoom(int mi) { return mi == 8 ? 1.76f : mi == 5 ? 1.19f : mi == 6 ? 1.25f : 1.0f; }
+static float c3_info_zoom(int mi) { return mi == 9 ? 1.6f : mi == 8 ? 1.76f : mi == 5 ? 1.19f : mi == 6 ? 1.25f : 1.0f; }
 /* draws the card at the angle ang into the given target */
 static void c3_render(int mi, float ang, gfx_tex *target, int fw, int fh) {
     C3Gl *g = &c3gl[mi]; const C3Model *m = &C3M[mi];
