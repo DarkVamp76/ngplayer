@@ -2162,10 +2162,8 @@ static void module_bars_update(void) {
         lvl[c] = rf; bar[c] = (int)(rf + 0.5f); int mk = (int)(pk[c] + 0.5f); mark[c] = mk > bar[c] ? mk : 0;
     }
     int st[12] = {0};
-    if (kn) {   /* the part the display of the MU80 shows: the one that is the loudest now (the shown one stays until another is clearly louder) */
-        static float dwell; dwell += dt; int best = sel; if (dwell > 1.0f) for (int c = 0; c < 16; c++) if (sc[c].used && lvl[c] > lvl[best] + 3.0f) best = c;
-        if (best != sel) dwell = 0;
-        if (!sc[sel].used) for (int c = 0; c < 16; c++) if (sc[c].used) { best = c; break; }
+    if (kn) {   /* the part the display of the MU80 shows: always the first part */
+        int best = 0; for (int c = 0; c < 16; c++) if (sc[c].used) { best = c; break; }      /* like the real module: the display stays on the first part (the first one that has notes) and does not follow the music */
         sel = best; const SongMidiChan *q = &sc[sel];
         const float tg[5] = { (float)q->volume, (float)q->expr, (float)q->pan, (float)q->reverb, (float)q->chorus };      /* volume, expression, pan and the sends glide to their values (about 0.15 s) instead of jumping */
         const float ak = 1.0f - expf(-dt / 0.15f);
