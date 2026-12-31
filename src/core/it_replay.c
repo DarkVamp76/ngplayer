@@ -41,7 +41,7 @@ typedef struct {
     int m_pitch, m_porta, m_vol, m_vc, m_off, m_arp, m_ret, m_trem, m_spec, m_tempo, m_pan, m_cvol, m_gvol, m_ns;
     int cd_ret, cd_trem, cd_cut, cd_delay, cd_loop, loop_row, nna_ov;      /* nna_ov: NNA set by S73..S76 plus one (0: the one of the instrument) */
     int ncmd;
-    double gl, gr, pgl, pgr; double step;
+    double gl, gr, pgl, pgr; double step; unsigned gen;   /* gen: counts note starts / retriggers / sample offsets (hardware mixer interface) */
     int active; int rlen;                /* rlen > 0: Rampenlaenge dieses Ticks (Notenstart/Ausblendung), sonst Standard */
 } V;
 
@@ -232,7 +232,7 @@ static void note_change(ITPlayer *p, V *c, int ch, int note, int porta, int retr
         int d = (c->note - in->ppc - 1) * in->pps / 2; c->pan = clampi(c->pan + d, 0, 256);
     }
     if (!porta) c->nna_ov = 0;      /* the NNA of S73..S76 counts for the next note change only (check_nna ran before) */
-    if (!porta) { c->cut = 0; c->fadeout = 65536; c->flags &= ~F_FADE; c->vpos = c->ppos = c->tpos = 0; c->kofp = 0; c->flags |= F_NEWNOTE;
+    if (!porta) { c->cut = 0; c->fadeout = 65536; c->flags &= ~F_FADE; c->vpos = c->ppos = c->tpos = 0; c->kofp = 0; c->flags |= F_NEWNOTE; c->gen++;
         if (in) { if (in->ifr & 0x80) c->resonance = in->ifr & 0x7F; if (in->ifc & 0x80) c->cutoff = in->ifc & 0x7F; } }
     if (!(porta && (!(s->flags & 32) || !c->row_inst))) c->flags &= ~F_KEYOFF;
     if (!porta) {
@@ -346,7 +346,7 @@ static void fx_retrig(ITPlayer *p, V *c, int ft, int param){
         int note = c->new_note; double f = c->freq;
         note_change(p, c, 0, note, 1, 1, 0);
         if (f && c->row_note == NONE) c->freq = f;
-        c->pos = 0;
+        c->pos = 0; c->gen++;
     }
 }
 static int g_mplmade, g_softpan;   /* files libopenmpt reads as 'made with ModPlug' (ModPlug 1.09-1.18, OpenMPT 1.17/1.18 compatibility): it switches its compatibility behaviours off, among them the loop start moving behind a finished pattern loop */
@@ -428,7 +428,7 @@ static void handle_effect(ITPlayer *p, V *c, int cmd, int param, int ft){
         if (!ft) break;
         if (param) c->m_off = (c->m_off & ~0xFF00) | (param << 8);
         if ((c->row_inst ? c->new_note : c->row_note) >= 1 && (c->row_inst ? c->new_note : c->row_note) <= 120) {
-            c->pos = c->m_off; if (c->pos > c->len) c->pos = (p->s->flags & 16) ? c->len : 0;
+            c->gen++; c->pos = c->m_off; if (c->pos > c->len) c->pos = (p->s->flags & 16) ? c->len : 0;
         }
         break;
     case 10: /* J */ c->ncmd = 10; if (ft && param) c->m_arp = param; break;
@@ -954,4 +954,60 @@ int itp_render(ITPlayer *p, int16_t *out, int n){
         p->tk_left -= k; done += k;
     }
     return done;
+}
+
+/* ---------------- Hardware-mixer interface (DOS player for the SAM9407): the engine runs the tick logic, the card mixes ---------------- */
+int itp_hw_tick(ITPlayer *p){
+    if (p->ended) return 0;
+    if (!process_tick(p)) { p->ended = 1; return 0; }
+    update_channels(p);
+    return 1;
+}
+int itp_hw_tempo(const ITPlayer *p){ return p->tempo; }
+void itp_hw_get(const ITPlayer *p, int slot, ITHwVoice *o){
+    const V *c = &p->ch[slot];
+    o->smp = c->smp; o->pos = c->pos; o->step = c->step; o->len = c->len; o->ls = c->ls; o->le = c->le;
+    o->loop = (c->flags & F_LOOP) ? 1 : 0; o->pingpong = (c->flags & F_PP) ? 1 : 0;
+    o->active = c->active && c->smp && c->smp->data && c->len ? 1 : 0;
+    o->gl = c->gl; o->gr = c->gr; o->gen = c->gen; o->master = c->master;
+}
+/* moves the positions of all voices by n output samples (what mix_voice does sample by sample) */
+void itp_hw_advance(ITPlayer *p, int n){
+    for (int i = 0; i < 192; i++) {
+        V *c = &p->ch[i];
+        if (c->smp && c->smp->data && c->len && c->active) {
+            int dir = (c->flags & F_PPREV) ? -1 : 1;
+            c->pos += dir * c->step * n;
+            for (int g = 0; g < 8; g++) {
+                if (dir > 0) {
+                    if (c->pos >= c->len) {
+                        if (c->flags & F_LOOP) {
+                            double ll = (double)c->le - c->ls;
+                            if (c->flags & F_PP) { c->pos = 2.0 * c->len - c->pos - (g_it200 ? 0.0 : 1.0) - 1e-9; c->flags ^= F_PPREV; dir = -dir; if (c->pos < c->ls) c->pos = c->ls; continue; }
+                            c->pos = c->ls + fmod(c->pos - c->ls, ll);
+                        } else { c->len = 0; c->pos = 0; }
+                    }
+                } else {
+                    if (c->pos < (double)c->ls && (c->flags & F_LOOP)) { c->pos = 2.0 * c->ls - c->pos; c->flags ^= F_PPREV; dir = -dir; if (c->pos >= c->len) c->pos = c->len - 1e-9; continue; }
+                    else if (c->pos < 0) { c->len = 0; c->pos = 0; }
+                }
+                break;
+            }
+        }
+        c->pgl = c->gl; c->pgr = c->gr; c->rlen = 0;
+    }
+    p->nghost = 0;
+}
+
+/* moves the song to the previous (dir < 0) / next (dir > 0) order at row 0 and cuts all voices; 0 = no such order */
+int itp_hw_seek(ITPlayer *p, int dir){
+    const ITSong *sg = p->s; int o = p->cur_order;
+    do { o += dir; } while (o >= 0 && o < sg->nord && sg->orders[o] >= 254);
+    if (o < 0 || o >= sg->nord || sg->orders[o] >= sg->npat) return 0;
+    p->process_order = o - 1; p->process_row = NEXT_ORDER; p->break_row = 0; p->jumped = 0;
+    p->tick_count = 1; p->row_count = 0; p->frame_delay = 0;
+    memset(p->visited, 0, (size_t)(sg->nord + 1) * 1024);
+    for (int i = 0; i < 192; i++) { V *c = &p->ch[i]; c->len = 0; c->pos = 0; c->active = 0; c->pgl = c->pgr = c->gl = c->gr = 0; c->gen++; }
+    p->nghost = 0;
+    return 1;
 }
