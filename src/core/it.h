@@ -66,3 +66,12 @@ typedef struct ITPlayer ITPlayer;
 ITPlayer *itp_new(const ITSong *s, int rate);
 void itp_free(ITPlayer *p);
 int itp_render(ITPlayer *p, int16_t *out, int nframes);   /* liefert 0 am Songende */
+
+/* Hardware mixing (DOS / SAM9407): tick logic from the engine, mixing on the card */
+typedef struct { const ITSmp *smp; double pos, step, gl, gr; uint32_t len, ls, le; int loop, pingpong, active, master; unsigned gen; } ITHwVoice;
+int  itp_hw_tick(ITPlayer *p);                                 /* one tick without mixing; 0 at the end of the song */
+int  itp_hw_tempo(const ITPlayer *p);
+void itp_hw_get(const ITPlayer *p, int slot, ITHwVoice *o);     /* slot 0..191 (64 channels + NNA slots) */
+void itp_hw_advance(ITPlayer *p, int nsamples);                 /* moves the voice positions on by one tick */
+void itp_pos(const ITPlayer *p, int *ord, int *pat, int *row);
+int  itp_hw_seek(ITPlayer *p, int dir);                     /* previous (-1) / next (+1) order at row 0, voices cut; 0 = none */
