@@ -32,6 +32,7 @@ typedef struct {
     double pprev; int pinst;   /* Pan-Rampe wie Lautstaerke */
     double vprev; int vinst;   /* Lautstaerke-Rampe ueber den Tick: Start (vorheriger Tick) / sofort */
     int m_eau, m_ead;          /* EAx/EBx Gedaechtnis */
+    unsigned gen;              /* counts note starts / retriggers / sample offsets (hardware mixer interface) */
     int rev;                   /* DBM E3x: the sample plays backwards from its end and then ping-pongs over its whole length */
 } XCh;
 
@@ -168,7 +169,7 @@ static void trigger(XXPlayer *p, XCh *c, int note, int inst, int hasinst, int tp
             c->rev = 0;
             c->smpi = si; c->ft = m->finetune; c->note = note;
             c->per = c->tper = per;
-            c->on = m->len > 0; c->pos = 0; c->dir = 1; c->avpos = 0; c->avcnt = 0;
+            c->on = m->len > 0; c->pos = 0; c->dir = 1; c->gen++; c->avpos = 0; c->avcnt = 0;
             c->m_vpos = (c->vwave & 4) ? c->m_vpos : 0; c->m_tpos = (c->twave & 4) ? c->m_tpos : 0;
             if (hasinst) { c->vol = m->vol; c->pan = m->pan; }
         }
@@ -192,7 +193,7 @@ static void do_row_cell(XXPlayer *p, int chn, XCh *c, const XCell *x, int second
         if (x->note || x->inst) trigger(p, c, x->note, x->inst, x->inst != 0, tpvol && x->note != 97);
     }
     if (eff == 9 && par) c->m_off = par;
-    if (eff == 9 && !(eff == 0x0E)) { XSmp *m = c->smpi >= 0 ? &s->xsmp[c->smpi] : NULL; if (m && x->note && c->m_off) { c->pos = c->m_off * 256.0; if (c->pos >= m->len) c->on = 0; } }
+    if (eff == 9 && !(eff == 0x0E)) { XSmp *m = c->smpi >= 0 ? &s->xsmp[c->smpi] : NULL; if (m && x->note && c->m_off) { c->pos = c->m_off * 256.0; c->gen++; if (c->pos >= m->len) c->on = 0; } }
     /* Volumenspalte Tick 0 */
     if (vc >= 0x10 && vc <= 0x50) { c->vol = vc - 0x10; c->vinst = 1; }
     switch (vc >> 4) {
@@ -225,7 +226,7 @@ static void do_row_cell(XXPlayer *p, int chn, XCh *c, const XCell *x, int second
     case 0x15: c->venvt = par; break;
     case 0x19: if (par) c->m_psl = par; break;
     case 0x35:       /* DBM E3x: play the sample backwards (from its end, ping-pong over the whole sample) */
-        if (c->smpi >= 0 && s->xsmp[c->smpi].len > 0) { c->rev = 1; c->dir = -1; c->pos = (double)(s->xsmp[c->smpi].len - 1); c->on = 1; }
+        if (c->smpi >= 0 && s->xsmp[c->smpi].len > 0) { c->rev = 1; c->dir = -1; c->pos = (double)(s->xsmp[c->smpi].len - 1); c->on = 1; c->gen++; }
         break;
     case 0x30:       /* DBM 1Fxy: echo off/on (x: 0 = this channel, 1 = all channels; y: 0 = on, 1 = off) */
         if (p->edl && (par >> 4) <= 2 && (par & 15) <= 1) { if ((par >> 4) == 1) { for (int k = 0; k < s->nch; k++) p->eon[k] = (par & 15) == 0; } else p->eon[chn] = (par & 15) == 0; }
@@ -290,10 +291,10 @@ static void do_tick_effects(XXPlayer *p, int chn, XCh *c, const XCell *x){
     case 0x0E:
         if (hi == 0xC && t == lo) c->vol = 0;
         if (hi == 0xD && t == lo) { trigger(p, c, c->dnote > 0 ? c->dnote : 0, c->dinst, c->dinst != 0, 0); if (c->dvol >= 0x10 && c->dvol <= 0x50) c->vol = c->dvol - 0x10; }
-        if (hi == 9 && lo && t % lo == 0) { start_xf(c); c->pos = 0; c->on = 1; }
+        if (hi == 9 && lo && t % lo == 0) { start_xf(c); c->pos = 0; c->on = 1; c->gen++; }
         break;
     case 0x1B: { int rl = c->m_rv & 15, rh = c->m_rv >> 4;
-        if (rl && t % rl == 0) { start_xf(c); c->pos = 0; c->on = 1; static const int add[16]={0,-1,-2,-4,-8,-16,0,0,0,1,2,4,8,16,0,0};
+        if (rl && t % rl == 0) { start_xf(c); c->pos = 0; c->on = 1; c->gen++; static const int add[16]={0,-1,-2,-4,-8,-16,0,0,0,1,2,4,8,16,0,0};
             if (rh == 6) c->vol = c->vol * 2 / 3; else if (rh == 7) c->vol >>= 1; else if (rh == 0xE) c->vol = c->vol * 3 / 2; else if (rh == 0xF) c->vol *= 2; else c->vol += add[rh];
             c->vol = clampi(c->vol, 0, 64); } } break;
     }
@@ -469,4 +470,54 @@ int xxm_render(XXPlayer *p, int16_t *out, int n){
         done += chunk; p->acc -= chunk; p->tsec += (double)chunk / p->rate;
     }
     return done;
+}
+
+/* ---------------- Hardware-mixer interface (see replay.c, xplay_hw_*) ---------------- */
+int xxm_hw_tick(XXPlayer *p){
+    if (p->done) return 0;
+    do_tick(p);
+    p->tklen = (int)(p->rate * 2.5 / p->tempo);
+    advance(p);
+    return 1;
+}
+int xxm_hw_tempo(const XXPlayer *p){ return p->tempo; }
+void xxm_hw_get(const XXPlayer *p, int chn, XHwVoice *o){
+    const XSong *s = p->s; const XCh *c = &p->ch[chn];
+    memset(o, 0, sizeof *o);
+    o->gen = c->gen;
+    if (!c->on || c->smpi < 0) return;
+    const XSmp *m = &s->xsmp[c->smpi]; if (!m->len || !m->data) return;
+    double master = 96.0 / 256.0; if (s->mixgain > 0) master *= s->mixgain;
+    double pr = c->opan / 255.0; pr = pr < 0 ? 0 : pr > 1 ? 1 : pr;
+    double vol = c->fvol * master * 0.70710678;                 /* the square root pan law of pan_add */
+    o->smp = m; o->pos = c->pos; o->step = c->step; o->len = m->len; o->ls = m->ls; o->le = m->le; o->loop = m->loop; o->pingpong = m->pingpong;
+    o->gl = vol * sqrt(1.0 - pr); o->gr = vol * sqrt(pr); o->active = c->fvol > 0;
+}
+void xxm_hw_advance(XXPlayer *p, int n){
+    const XSong *s = p->s;
+    for (int i = 0; i < s->nch && i < MAXCH; i++) {
+        XCh *c = &p->ch[i];
+        if (!c->on || c->smpi < 0) continue;
+        const XSmp *m = &s->xsmp[c->smpi];
+        c->pos += c->dir * c->step * n;
+        if (m->loop && m->le > m->ls) {
+            if (m->pingpong) {
+                double ll = (double)(m->le - m->ls), t = fmod(c->pos - m->ls, 2.0 * ll); if (t < 0) t += 2.0 * ll;
+                if (c->pos >= m->le || c->pos < m->ls) { if (t < ll) { c->pos = m->ls + t; c->dir = 1; } else { c->pos = m->le - (t - ll); c->dir = -1; } }
+            } else if (c->pos >= m->le) c->pos = m->ls + fmod(c->pos - m->ls, (double)(m->le - m->ls));
+        } else if (c->pos >= m->len || c->pos < 0) c->on = 0;
+        if (p->tklen > 0 && c->xf > 0) c->xf = 0;
+    }
+    p->tkpos += n;
+}
+int xxm_hw_seek(XXPlayer *p, int dir){
+    const XSong *s = p->s; int o = p->d_ord;
+    do { o += dir; } while (o >= 0 && o < s->nord && s->orders[o] >= 254);
+    if (o < 0 || o >= s->nord || s->orders[o] >= s->npat) return 0;
+    p->order = o; p->row = 0; p->tick = 0; p->repeat = 0; p->pdelay = 0; p->done = 0;
+    p->jump_ord = p->jump_row = p->brk_row = -1; p->pj_set = 0; p->eloop = 0; p->pd_flag = p->e6_flag = 0; p->npstart = 0;
+    memset(p->seen, 0, sizeof p->seen); p->seen[(o * 256) >> 3] |= 1 << ((o * 256) & 7);
+    p->nrows = s->prows[s->orders[o]];
+    for (int i = 0; i < MAXCH; i++) { p->ch[i].on = 0; p->ch[i].xf = 0; p->ch[i].gen++; }
+    return 1;
 }

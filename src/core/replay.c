@@ -81,7 +81,7 @@ typedef struct {
     const XSyn *sy; int sw_wave; SynS sx[2];  /* MED synth: volume script [0] and waveform script [1] (OctaMED instrument scripts) */
 } Ch;
 
-typedef struct { int on; int is16; double pos, step; const int8_t *data; uint32_t len, ls, le; int loop; int vol, pan; double volf; int hold; const XSmp *pend; } Voice;   /* pend: MOD sample number without a note - latched, taken over when the current loop / sample ends */
+typedef struct { int on; int is16; double pos, step; const int8_t *data; uint32_t len, ls, le; int loop; int vol, pan; double volf; int hold; const XSmp *pend; unsigned gen; } Voice;   /* pend: MOD sample number without a note - latched, taken over when the current loop / sample ends */
 
 int xplay_solo = -1;
 unsigned long long xplay_mute = 0;   /* Bit n = Kanal n stumm (alle Formate) */
@@ -262,7 +262,7 @@ static void trigger_note(XPlayer *p, int chn, Ch *c, const XCell *x){
           c->vE8 = c->v44; if (s->fmt == 1 && s->pt_tuning == 2 && m0 != &s->smp[c->smp]) {
               Voice *vv = &p->v[chn]; vv->pend = m0;
               if (!vv->on && m0->loop && m0->len) {   /* the old sample has ended: the latched one's repeat part starts at once */
-                  const XSmp *q = m0; vv->pend = NULL; vv->is16 = q->is16; vv->data = q->data; vv->len = q->len; vv->ls = q->ls; vv->le = q->le > q->len ? q->len : q->le; vv->loop = q->loop; vv->pos = 0; vv->on = 1;   /* measured: the new sample starts from its beginning here, at a loop end from its loop start */
+                  const XSmp *q = m0; vv->pend = NULL; vv->is16 = q->is16; vv->data = q->data; vv->len = q->len; vv->ls = q->ls; vv->le = q->le > q->len ? q->len : q->le; vv->loop = q->loop; vv->pos = 0; vv->on = 1; vv->gen++;   /* measured: the new sample starts from its beginning here, at a loop end from its loop start */
               }
           } else p->v[chn].pend = NULL;
           return; } }
@@ -505,7 +505,7 @@ static void voice_update(XPlayer *p, int chn){
         c->trig = 0;
         v->on = 1; v->is16 = c->is16; v->data = c->data; v->len = c->len; v->ls = c->ls;
         v->le = c->le > c->len ? c->len : c->le; v->loop = c->loop;
-        v->pos = c->start38;
+        v->pos = c->start38; v->gen++;
         if (v->pos >= v->len) v->on = 0;
         v->hold = 0; c->swap = 0;
     } else if (c->swap) {
@@ -788,3 +788,65 @@ int xplay_trace(XPlayer *p, int nticks, FILE *o){
 void xplay_set_fixe8(XPlayer *p, int on){ p->fix_e8 = on; }
 void xplay_set_lowpass(XPlayer *p, int on){ if (!XFMT4(p)) p->lp = on ? 1 : 0; }
 int  xplay_get_lowpass(const XPlayer *p){ return XFMT4(p) ? -1 : p->lp; }
+
+/* ---------------- Hardware-mixer interface (DOS player for the SAM9407): the engine runs the tick logic, the card mixes ----------------
+ * xplay_hw_tick runs one tick without mixing (what xplay_render does before it mixes the samples of the tick), xplay_hw_get reports a channel's voice,
+ * xplay_hw_advance moves the voice positions on by the samples the card has mixed. XM / DBM / MDL (the XXPlayer) are dispatched like in xplay_render. */
+int  xxm_hw_tick(XXPlayer *p);
+int  xxm_hw_tempo(const XXPlayer *p);
+void xxm_hw_get(const XXPlayer *p, int ch, XHwVoice *o);
+void xxm_hw_advance(XXPlayer *p, int n);
+int  xxm_hw_seek(XXPlayer *p, int dir);
+int xplay_hw_tick(XPlayer *p){
+    if (XFMT4(p)) return xxm_hw_tick((XXPlayer *)p);
+    if (p->done) return 0;
+    do_tick(p);
+    if (p->done) return 0;
+    p->started = 1;
+    advance(p);
+    return 1;
+}
+int xplay_hw_tempo(const XPlayer *p){
+    if (XFMT4(p)) return xxm_hw_tempo((const XXPlayer *)p);
+    return p->tempof > 0 ? (int)(p->tempof + 0.5) : p->tempo;
+}
+void xplay_hw_get(const XPlayer *p, int ch, XHwVoice *o){
+    if (XFMT4(p)) { xxm_hw_get((const XXPlayer *)p, ch, o); return; }
+    const XSong *s = p->s; const Voice *v = &p->v[ch];
+    memset(o, 0, sizeof *o);
+    o->gen = v->gen;
+    if (!v->on || !v->data || !v->len) return;
+    for (int k = 1; k <= s->nsmp; k++) if (s->smp[k].data == v->data && s->smp[k].len == v->len) { o->smp = &s->smp[k]; break; }
+    if (!o->smp) return;
+    double master = 96.0 / 256.0; if (s->mixgain > 0) master *= s->mixgain;
+    double pr = s->linpan ? (v->pan >= 255 ? 1.0 : v->pan / 256.0) : v->pan == 128 ? 0.5 : (1.0 + 30.0 * v->pan / 255.0) / 32.0;
+    pr = pr < 0 ? 0 : pr > 1 ? 1 : pr;
+    double vol = v->volf / 255.0 * master;
+    o->pos = v->pos; o->step = v->step; o->len = v->len; o->ls = v->ls; o->le = v->le; o->loop = v->loop; o->pingpong = 0;
+    o->gl = vol * (1.0 - pr); o->gr = vol * pr; o->active = v->vol > 0;
+}
+void xplay_hw_advance(XPlayer *p, int n){
+    if (XFMT4(p)) { xxm_hw_advance((XXPlayer *)p, n); return; }
+    for (int i = 0; i < p->s->nch && i < NCH; i++) {
+        Voice *v = &p->v[i];
+        if (!v->on) continue;
+        v->pos += v->step * n;
+        if (v->pend && ((v->loop && v->pos >= v->le) || (!v->loop && v->pos >= v->len))) {      /* a latched sample takes over at the loop end */
+            const XSmp *q = v->pend; v->pend = NULL;
+            v->is16 = q->is16; v->data = q->data; v->len = q->len; v->ls = q->ls; v->le = q->le > q->len ? q->len : q->le; v->loop = q->loop;
+            v->pos = q->loop ? q->ls : 0; v->gen++; if (!q->loop) v->on = 0;
+        }
+        if (v->loop && v->le > v->ls) { if (v->pos >= v->le) v->pos = v->ls + fmod(v->pos - v->ls, (double)(v->le - v->ls)); }
+        else if (v->pos >= v->len) v->on = 0;
+    }
+}
+int xplay_hw_seek(XPlayer *p, int dir){
+    if (XFMT4(p)) return xxm_hw_seek((XXPlayer *)p, dir);
+    const XSong *s = p->s; int o = p->d_ord;
+    do { o += dir; } while (o >= 0 && o < s->nord && s->orders[o] >= 0xFE);
+    if (o < 0 || o >= s->nord) return 0;
+    p->order = o; p->row = 0; p->tick = 0; p->in_delay = 0; p->delay_cnt = 0; p->loop_jump = 0; p->done = 0;
+    memset(p->vis, 0, sizeof p->vis);
+    for (int i = 0; i < NCH; i++) { p->v[i].on = 0; p->v[i].pend = NULL; p->v[i].gen++; p->ch[i].trig = 0; }
+    return 1;
+}

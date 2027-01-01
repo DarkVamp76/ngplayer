@@ -124,6 +124,13 @@ void xplay_free(XPlayer *p);
 /* rendert n Stereo-Frames (int16 interleaved); liefert 0 am Songende */
 int  xplay_render(XPlayer *p, int16_t *out, int nframes);
 int  xplay_order(const XPlayer *p);
+/* hardware mixer (DOS / SAM9407): the tick logic runs here, the card mixes (see the end of replay.c) */
+typedef struct { const XSmp *smp; double pos, step, gl, gr; uint32_t len, ls, le; int loop, pingpong, active; unsigned gen; } XHwVoice;   /* gen: counts note starts / sample changes */
+int  xplay_hw_tick(XPlayer *p);                         /* one tick without mixing; 0 at the end of the song */
+int  xplay_hw_tempo(const XPlayer *p);                  /* beats per minute: a tick is 2.5 / tempo seconds */
+void xplay_hw_get(const XPlayer *p, int ch, XHwVoice *o);
+void xplay_hw_advance(XPlayer *p, int nsamples);        /* moves the voice positions on by nsamples output samples */
+int  xplay_hw_seek(XPlayer *p, int dir);                /* previous (-1) / next (+1) order at row 0; 0 = none */
 int  xplay_get_lowpass(const XPlayer *p);   /* -1 = nicht verfuegbar (XM) */
 void xplay_set_lowpass(XPlayer *p, int on); /* Paula-Tiefpass (Standard: nur bei Amiga-MODs an) */
 void xplay_set_fixe8(XPlayer *p, int on);   /* 1 = S8x/E8x setzen echten Pan (Original: fest 170) */
