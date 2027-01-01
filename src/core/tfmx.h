@@ -4,6 +4,7 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include "core.h"
 
 typedef struct { uint16_t start, end, tempo; } TfmxSub;
 
@@ -48,3 +49,15 @@ int  tfp_view_rows(TfmxPlayer *p, int trackrow);           /* Zeilen der Trackst
 TfmxCell tfp_view_cell(TfmxPlayer *p, int trackrow, int row, int chan);
 int  tfp_voices(const TfmxPlayer *p);                      /* 4, im 7-Stimmen-Modus 7 (Stimmen 3..6 teilen sich einen Paula-Kanal) */
 int  tfp_pos(const TfmxPlayer *p);                         /* aktuelle Trackstep-Zeile */
+
+/* Hardware-mixing interface (ngDream on the SAM9407): the player does not mix, a card plays the Paula channels as voices.
+ * tfp_hw_tick: one tick without mixing (0 at the end of the song); tfp_hw_tick_hz / tfp_hw_tempo: its rate (tick = 2.5 / tempo seconds);
+ * tfp_hw_get: a channel as XHwVoice (smp = tfp_hw_sample: the whole sample file as one 8 bit sample, pos / ls / le / len are byte offsets into it,
+ * gen counts DMA starts); tfp_hw_advance: moves the positions on by the output samples the card has played. Channels 0 .. tfp_voices - 1. */
+int    tfp_hw_tick(TfmxPlayer *p);
+double tfp_hw_tick_hz(const TfmxPlayer *p);
+int    tfp_hw_tempo(const TfmxPlayer *p);
+const XSmp *tfp_hw_sample(const TfmxPlayer *p);
+void   tfp_hw_get(const TfmxPlayer *p, int ch, XHwVoice *o);
+void   tfp_hw_advance(TfmxPlayer *p, int nsamples);
+void   tfp_hw_loop(const TfmxPlayer *p, int ch, uint32_t *ls, uint32_t *le); /* the loop a channel runs after the end of the running segment (AddBegin / AddLen) */
