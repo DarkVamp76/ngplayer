@@ -31,6 +31,7 @@ typedef struct {
     int rstart, rlen;                        /* Paula-Register (Start in Bytes, Laenge in Worten) */
     int sl, slv;                             /* remembered length (words): a deferred DMA-off writes len=1 to Paula only; DMA-on reloads the macro's length */
     int cs, cl; double pos; int dma;         /* laufende Wiedergabe: Start, Laenge (Bytes), Position */
+    unsigned gen;                            /* counts DMA starts (hardware interface) */
 } Chan;
 
 typedef struct { int cmd, off, expose, step, wait; uint8_t loop; } Pat;
@@ -40,6 +41,7 @@ struct TfmxPlayer {
     Chan c[8]; Pat p[8];
     int interp;                              /* 1 = lineare Interpolation zwischen den Samplewerten */
     int lp; float lpa, lpl, lpr;             /* Paula-Tiefpass (A500: RC-Glied ca. 4,9 kHz): an/aus, Koeffizient, Filterzustand L/R */
+    XSmp blob;                               /* the whole sample file as one 8 bit sample (hardware interface) */
     int nv; uint8_t cm[8];                   /* Stimmenzahl (4 oder 8 im 7-Stimmen-Modus) und Kanal-Zuordnung */
     int tpos, tloop, start, stop;            /* Trackstep-Position/-Schleife */
     int pskip, pcount;
@@ -108,7 +110,7 @@ static void macro_run(TfmxPlayer *p, Chan *c) {
             break;
         case 1:
             if (c->slv) { c->rlen = c->sl; c->slv = 0; }
-            c->dmaint = 0; c->cs = c->rstart; c->cl = (c->rlen < 1 ? 1 : c->rlen) * 2; c->pos = 0.0; c->dma = 1;
+            c->dmaint = 0; c->cs = c->rstart; c->cl = (c->rlen < 1 ? 1 : c->rlen) * 2; c->pos = 0.0; c->dma = 1; c->gen++;
             /* Heuristik (gegen die Referenz abgeglichen, Jim Power): Wurde DMA-aus verzoegert (Parameter != 0) und steht das Makro in einem
              * Unterprogramm (Goto), das mit einem Wait weitergeht, beendet das DMA-an den Tick. Die allgemeine Regel ist noch unbekannt. */
             if (defer && c->ret_mo && B(s, MACRO(s, c->mo) + 4u * (unsigned)c->step) == 4) brk = 1;
@@ -352,12 +354,28 @@ static void gen_ch(TfmxPlayer *p, Chan *c, float *o, int n, int mute) {
     c->tail = n > 0 ? o[n - 1] : 0.0f;
 }
 
+/* the position update of gen_ch without the mixing: n output samples at the step of the channel (hardware interface) */
+static void adv_ch(const TfmxSong *s, Chan *c, double step, int n) {
+    if (!c->dma || c->per < 1 || !s->nsmpl) return;
+    int filled = 0;
+    while (filled < n) {
+        int need = (int)ceil((c->cl - c->pos) / step); if (need < 1) need = 1;
+        int k = n - filled < need ? n - filled : need;
+        c->pos += k * step; filled += k;
+        if (c->pos >= c->cl) {
+            c->pos -= c->cl; c->cs = c->rstart; c->cl = (c->rlen < 1 ? 1 : c->rlen) * 2;
+            if (c->dmaint > 0 && --c->dmaint == 0) c->run = 1;
+            if (c->pos >= c->cl) c->pos = 0.0;
+        }
+    }
+}
+
 static void seq_step(TfmxPlayer *p) {
     if (p->pcount == 0) { p->pcount = p->pskip; advance_patterns(p); }
     else p->pcount--;
 }
 
-static void do_tick(TfmxPlayer *p) {
+static void tick_logic(TfmxPlayer *p) {      /* the part of a tick that runs the sequencer, the effects and the macros, without mixing */
     if (p->s->v1 & 1) seq_step(p);                /* v1: erst Sequencer, dann Effekte/Makros */
     for (int i = 0; i < p->nv; i++) {
         Chan *c = &p->c[i];
@@ -366,6 +384,10 @@ static void do_tick(TfmxPlayer *p) {
         if (c->sfx >= 0) c->sfx = 1;
     }
     if (!(p->s->v1 & 1)) seq_step(p);
+}
+
+static void do_tick(TfmxPlayer *p) {
+    tick_logic(p);
     p->acc += p->spt;
     int n = (int)p->acc; p->acc -= n;
     if (n < 1) n = 1;
@@ -390,6 +412,7 @@ TfmxPlayer *tfp_new(const TfmxSong *s, int sub, int rate) {
     TfmxPlayer *p = calloc(1, sizeof *p);
     if (!p) return NULL;
     p->s = s; p->rate = rate; p->interp = 1; p->trow = -1;
+    p->blob.len = p->blob.le = (uint32_t)s->nsmpl; p->blob.vol = 64; p->blob.c2spd = 8363; p->blob.data = (int8_t *)s->smpl;
     p->lp = 1; p->lpa = 1.0f - expf(-6.2831853f * 4900.0f / (float)rate);   /* A500: Tiefpass 1. Ordnung bei ca. 4,9 kHz */
     const TfmxSub *b = &s->sub[sub];
     p->start = b->start; p->stop = b->end; p->tpos = b->start; p->tloop = -1;
@@ -573,4 +596,56 @@ TfmxCell tfp_view_cell(TfmxPlayer *p, int trackrow, int row, int chan) {
     VRow *v = vget(p, trackrow);
     if (!v || !v->cell || row < 0 || row >= v->rows || chan < 0 || chan > 7) return e;
     return v->cell[row * 8 + chan];
+}
+
+/* ---- hardware-mixing interface (ngDream): a sound card plays the Paula channels as voices ----
+ * tfp_hw_tick runs one tick without mixing, tfp_hw_get reports the state of a Paula channel (the whole sample file is one 8 bit sample, positions
+ * are byte offsets into it), tfp_hw_advance moves the positions on by the samples the card has played. What the card does not have: the Paula
+ * low-pass, and the register latching at the end of a loop (new start and length are used at once). */
+int tfp_hw_tick(TfmxPlayer *p) {
+    if (p->done) return 0;
+    tick_logic(p);
+    p->started = 1;
+    return 1;
+}
+double tfp_hw_tick_hz(const TfmxPlayer *p) { return p->tick_hz; }
+int tfp_hw_tempo(const TfmxPlayer *p) { return (int)(p->tick_hz * 2.5 + 0.5); }
+const XSmp *tfp_hw_sample(const TfmxPlayer *p) { return &p->blob; }
+void tfp_hw_get(const TfmxPlayer *p, int ch, XHwVoice *o) {
+    memset(o, 0, sizeof *o);
+    if (ch < 0 || ch >= (p->nv > 4 ? 7 : 4)) return;
+    const Chan *c = &p->c[ch]; const TfmxSong *s = p->s;
+    o->gen = c->gen;
+    if (!c->dma || c->per < 1 || !s->nsmpl) return;
+    long ls = c->rstart, le = (long)c->cs + c->cl, pos = (long)c->cs;   /* le: end of the running segment, it is the loop end only after the first wrap (then cs = rstart) */
+    if (ls < 0) ls = 0;
+    if ((size_t)ls >= s->nsmpl) ls = (long)s->nsmpl - 1;
+    if ((size_t)le > s->nsmpl) le = (long)s->nsmpl;
+    if (pos < 0) pos = 0;
+    if (le <= ls) { ls = pos; if (le <= ls) le = ls + 1; }   /* the running segment lies before the loop: ls is only a placeholder, the real loop comes from tfp_hw_loop */
+    o->smp = &p->blob;
+    o->pos = (double)(pos < 0 ? 0 : pos) + c->pos; o->step = PAULA_CLK / c->per / p->rate;
+    o->len = (uint32_t)s->nsmpl; o->ls = (uint32_t)ls; o->le = (uint32_t)le; o->loop = 1; o->pingpong = 0;
+    int vol = c->vol < 0 ? 0 : c->vol > 64 ? 64 : c->vol;
+    double g = 0.5 * vol / 64.0;                         /* the two channels of a side are added and halved, like in do_tick */
+    int right = ch == 1 || ch == 2;
+    o->gl = right ? 0.0 : g; o->gr = right ? g : 0.0;
+    o->active = vol > 0 && !((xplay_mute >> ch) & 1);
+}
+void tfp_hw_loop(const TfmxPlayer *p, int ch, uint32_t *ls, uint32_t *le) {
+    const Chan *c = &p->c[ch]; size_t n = p->s->nsmpl;
+    long a = c->rstart, b = c->rstart + (long)(c->rlen < 1 ? 1 : c->rlen) * 2;
+    if (a < 0) a = 0;
+    if (n && (size_t)a >= n) a = (long)n - 1;
+    if ((size_t)b > n) b = (long)n;
+    if (b <= a) b = a + 1;
+    *ls = (uint32_t)a; *le = (uint32_t)b;
+}
+void tfp_hw_advance(TfmxPlayer *p, int nsamples) {
+    if (nsamples < 1) return;
+    for (int i = 0; i < p->nv; i++) {
+        Chan *c = &p->c[i];
+        if (c->per < 1) continue;
+        adv_ch(p->s, c, PAULA_CLK / c->per / p->rate, nsamples);
+    }
 }
